@@ -28,3 +28,10 @@ Mandatory Spatial & Typographic Mechanics:
     Motion & Responsiveness: Animate only GPU-composited properties (transform, opacity, clip-path) wrapped in @media (prefers-reduced-motion: no-preference). All overlaps and grids must collapse cleanly to 375px mobile viewports with zero horizontal overflow.
 TORTUGA
 DEMENTE
+
+
+That is almost perfect, but remember that The smile should be wider, spanning from the left side of the left eye to the right of the right eye.
+
+It should almost be wrapping the eyes, not in between them
+
+Check the example I'm sending for reference, correcting the eyes to also ocupy the space that was left by the smile
