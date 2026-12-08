@@ -1,0 +1,949 @@
+{
+  "id": "tortugaPhase1Sandbox",
+  "name": "01_TorTuga_Phase1_Sandbox",
+  "active": false,
+  "nodes": [
+    {
+      "id": "node-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "node-rss-rtp",
+      "name": "RSS: RTP (PT)",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "url": "https://www.rtp.pt/noticias/rss"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-rss-publico",
+      "name": "RSS: Público (PT)",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        120
+      ],
+      "parameters": {
+        "url": "https://feeds.feedburner.com/PublicoRSS"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-rss-observador",
+      "name": "RSS: Observador (PT)",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        240
+      ],
+      "parameters": {
+        "url": "https://feeds.feedburner.com/obs-ultimas"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-rss-cultura",
+      "name": "RSS: Cultura PT (Espetáculo)",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        360
+      ],
+      "parameters": {
+        "url": "https://www.noticiasaominuto.com/rss/cultura"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-rss-g1",
+      "name": "RSS: G1 (BR)",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        480
+      ],
+      "parameters": {
+        "url": "https://g1.globo.com/dynamo/rss2.xml"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-rss-bbc",
+      "name": "RSS: BBC World (Global)",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        600
+      ],
+      "parameters": {
+        "url": "https://feeds.bbci.co.uk/news/world/rss.xml"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-merge-rss",
+      "name": "Merge News Feeds",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        500,
+        300
+      ],
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 6
+      }
+    },
+    {
+      "id": "node-pack-news",
+      "name": "Code: Pack News Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const items = $input.all();\nconst seen = new Set();\nconst candidates = [];\n\nfor (const item of items) {\n  const j = item.json || {};\n  const link = (j.link || j.guid || '').trim();\n  const title = (j.title || '').trim();\n  if (!link || !title || seen.has(link)) continue;\n  seen.add(link);\n\n  let outlet = 'Desconhecido';\n  try {\n    outlet = new URL(link).hostname.replace(/^www\\./, '');\n  } catch (e) {}\n\n  candidates.push({\n    source_url: link,\n    source_outlet: outlet,\n    original_title: title,\n    rss_summary: String(j.contentSnippet || j.content || j.summary || '').slice(0, 600),\n    published_at: j.isoDate || j.pubDate || new Date().toISOString()\n  });\n}\n\n// Sort newest first and cap to 35 candidates to stay light on tokens\ncandidates.sort((a, b) => new Date(b.published_at) - new Date(a.published_at));\nreturn [{ json: { candidates: candidates.slice(0, 35) } }];"
+      }
+    },
+    {
+      "id": "node-trends-pt",
+      "name": "HTTP: Google Trends PT",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://trends.google.com/trending/rss?geo=PT",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-sb-seen",
+      "name": "HTTP: Supabase Seen URLs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1160,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/articles?select=source_url&order=created_at.desc&limit=300' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "node-sb-playbook",
+      "name": "HTTP: Supabase Active Playbook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1380,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/editorial_playbook?is_active=eq.true&order=version.desc&limit=1' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "node-build-gate1",
+      "name": "Code: Build Gate 1 Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const batch = $('Code: Pack News Batch').first().json.candidates || [];\n\n// Parse seen URLs from Supabase raw text response\nlet seenRows = [];\ntry {\n  const rawSeen = $('HTTP: Supabase Seen URLs').first().json.data || '[]';\n  seenRows = JSON.parse(rawSeen);\n} catch (e) { seenRows = []; }\nconst seenSet = new Set(seenRows.map(r => r.source_url));\n\nconst fresh = batch.filter(c => !seenSet.has(c.source_url)).slice(0, 25);\nif (fresh.length === 0) {\n  throw new Error('No new unseen articles found across RSS feeds.');\n}\n\n// Parse Google Trends PT titles\nconst trendsXml = String($('HTTP: Google Trends PT').first().json.data || '');\nconst trendMatches = [...trendsXml.matchAll(/<title>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?<\\/title>/gi)]\n  .map(m => m[1].trim())\n  .filter(t => t && !t.toLowerCase().includes('daily search trends'))\n  .slice(0, 15);\n\n// Parse Active Playbook\nlet rulesMarkdown = '';\ntry {\n  const rawPb = $('HTTP: Supabase Active Playbook').first().json.data || '[]';\n  const pbRows = JSON.parse(rawPb);\n  rulesMarkdown = (pbRows[0] && pbRows[0].rules_markdown) ? pbRows[0].rules_markdown : '';\n} catch (e) { rulesMarkdown = ''; }\n\nconst compactList = fresh.map((c, idx) => ({\n  idx,\n  source_outlet: c.source_outlet,\n  original_title: c.original_title,\n  source_url: c.source_url\n}));\n\nconst systemPrompt = `És o Chefe de Redação de \"A TorTuga Demente\", um jornal satírico lusófono (foco principal: Portugal; secundário: Mundo e Brasil).\nAnalisa as manchetes reais e as tendências do Google Trends PT.\n\nREGRAS OBRIGATÓRIAS:\n1. BLOQUEIA imediatamente notícias sobre mortes, acidentes fatais, crimes violentos, guerras com baixas civis ou tragédias pessoais graves.\n2. Dá prioridade a temas quentes em Portugal ou que batam com o Google Trends PT (equilíbrio alvo: ~60% PT/Diáspora, ~25% Global, ~15% Brasil).\n3. Categorias oficiais (usa EXATAMENTE uma destas 6): Nacionais, Política, Internacionais, Gente, Desporto, Espetáculo. (Notícias do Brasil ficam em Internacionais, ou Espetáculo/Desporto/Gente se for esse o tema).\n4. Escolhe APENAS as 2 melhores notícias com maior potencial cómico/satírico (burocracia, ironia política, absurdo quotidiano, cultura pop, desporto).\n5. Define target_variant:\n   - \"pt-PT\" para notícias locais de Portugal\n   - \"pt-BR\" para notícias focadas no Brasil ou cultura brasileira\n   - \"neutral-PT\" para notícias globais (português limpo e acessível sem calão regional pesado)\n\nDevolve APENAS JSON válido no formato:\n{\"selected\":[{\"idx\":0,\"source_url\":\"...\",\"source_outlet\":\"...\",\"original_title\":\"...\",\"satire_score\":8,\"category\":\"Nacionais\",\"region_focus\":\"PT\",\"target_variant\":\"pt-PT\",\"reason\":\"...\"}]}`;\n\nconst userPrompt = `GOOGLE TRENDS PT HOJE:\\n${trendMatches.join(', ') || 'Sem dados'}\\n\\nMANCHETES CANDIDATAS:\\n${JSON.stringify(compactList)}`;\n\nconst groqModel = $env.GROQ_MODEL || 'openai/gpt-oss-120b';\n\nreturn [{\n  json: {\n    rules_markdown: rulesMarkdown,\n    fresh_candidates: fresh,\n    groq_body: {\n      model: groqModel,\n      temperature: 0.3,\n      response_format: { type: 'json_object' },\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-groq-gate1",
+      "name": "HTTP: Gate 1 Scorer (Groq)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1820,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.GROQ_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.groq_body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "node-parse-gate1",
+      "name": "Code: Parse Gate 1 & Split",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const resp = $input.first().json;\nconst ctx = $('Code: Build Gate 1 Payload').first().json;\nconst content = resp.choices?.[0]?.message?.content || '{}';\nconst cleaned = content.replace(/^```json\\s*/i, '').replace(/```$/i, '').trim();\n\nlet parsed = {};\ntry {\n  parsed = JSON.parse(cleaned);\n} catch (e) {\n  throw new Error('Gate 1 returned invalid JSON: ' + content.slice(0, 300));\n}\n\nconst VALID_CATS = new Set(['Nacionais', 'Política', 'Internacionais', 'Gente', 'Desporto', 'Espetáculo']);\nconst VALID_REGIONS = new Set(['PT', 'BR', 'PT-Diaspora', 'Global']);\nconst VALID_VARIANTS = new Set(['pt-PT', 'pt-BR', 'neutral-PT']);\n\nconst byUrl = new Map((ctx.fresh_candidates || []).map(c => [c.source_url, c]));\nconst selected = (parsed.selected || []).slice(0, 2);\n\nif (selected.length === 0) {\n  throw new Error('Gate 1 selected 0 stories.');\n}\n\nreturn selected.map(s => {\n  const orig = byUrl.get(s.source_url) || (ctx.fresh_candidates || [])[s.idx] || {};\n  const category = VALID_CATS.has(s.category) ? s.category : 'Internacionais';\n  const region_focus = VALID_REGIONS.has(s.region_focus) ? s.region_focus : 'Global';\n  const target_variant = VALID_VARIANTS.has(s.target_variant) ? s.target_variant : 'neutral-PT';\n  const score = Math.min(10, Math.max(1, parseInt(s.satire_score, 10) || 7));\n\n  return {\n    json: {\n      source_url: orig.source_url || s.source_url,\n      source_outlet: orig.source_outlet || s.source_outlet || 'Desconhecido',\n      original_title: orig.original_title || s.original_title,\n      rss_summary: orig.rss_summary || '',\n      published_at: orig.published_at || new Date().toISOString(),\n      satire_score: score,\n      category,\n      region_focus,\n      target_variant,\n      gate1_reason: s.reason || '',\n      rules_markdown: ctx.rules_markdown || ''\n    }\n  };\n});"
+      }
+    },
+    {
+      "id": "node-jina-scrape",
+      "name": "HTTP: Jina Article Scraper",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2260,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://r.jina.ai/' + $json.source_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 25000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-build-agent1",
+      "name": "Code: Build Agent 1 (Facts)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2480,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const story = $('Code: Parse Gate 1 & Split').item.json;\nconst scrapedRaw = String($input.item.json.data || '').trim();\n// Trim to 5,000 chars to respect Groq free-tier 8K TPM ceiling; fallback to RSS summary\nconst articleText = (scrapedRaw.length > 250 ? scrapedRaw : (story.original_title + '\\n\\n' + story.rss_summary)).slice(0, 5000);\n\nconst groqModel = $env.GROQ_MODEL || 'openai/gpt-oss-120b';\n\nconst systemPrompt = `És o Agente 1 (Extrator de Factos) de \"A TorTuga Demente\".\nExtrai APENAS factos verificáveis do texto fornecido. NÃO inventes nada, NÃO faças piadas ainda.\nDevolve APENAS JSON válido:\n{\"verified_facts\":[\"facto 1\",\"facto 2\",\"facto 3\"],\"key_entities\":[\"entidade 1\"],\"absurd_hook\":\"o detalhe real mais irónico ou ridículo da notícia\",\"source_outlet\":\"${story.source_outlet}\",\"source_url\":\"${story.source_url}\"}`;\n\nreturn {\n  json: {\n    ...story,\n    scraped_markdown: articleText,\n    groq_body: {\n      model: groqModel,\n      temperature: 0.1,\n      response_format: { type: 'json_object' },\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: `TÍTULO ORIGINAL: ${story.original_title}\\n\\nTEXTO DO ARTIGO:\\n${articleText}` }\n      ]\n    }\n  }\n};"
+      }
+    },
+    {
+      "id": "node-groq-agent1",
+      "name": "HTTP: Agent 1 Facts (Groq)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2700,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.GROQ_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.groq_body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "node-build-agent2",
+      "name": "Code: Build Agent 2 (Pitch)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2920,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const story = $('Code: Build Agent 1 (Facts)').item.json;\nconst rawContent = $input.item.json.choices?.[0]?.message?.content || '{}';\nconst cleaned = rawContent.replace(/^```json\\s*/i, '').replace(/```$/i, '').trim();\n\nlet factSheet = {};\ntry {\n  factSheet = JSON.parse(cleaned);\n} catch (e) {\n  factSheet = {\n    verified_facts: [story.original_title],\n    key_entities: [],\n    absurd_hook: story.original_title,\n    source_outlet: story.source_outlet,\n    source_url: story.source_url\n  };\n}\n\nconst promptText = `És a Sala de Guionistas (Agente 2) de \"A TorTuga Demente\".\nSegue estritamente o Playbook Editorial abaixo:\n${story.rules_markdown}\n\nFACT SHEET VERIFICADO (usa EXCLUSIVAMENTE estes factos como base real):\n${JSON.stringify(factSheet)}\n\nPARÂMETROS DESTA PUBLICAÇÃO:\n- Categoria: ${story.category}\n- Foco regional: ${story.region_focus}\n- Variante linguística pedida: ${story.target_variant} (português limpo e acessível, sem calão regional pesado)\n\nTAREFA:\n1. Cria 5 ângulos cómicos distintos (ex: ironia burocrática, exagero literal, inversão de papéis, choque quotidiano, deadpan seco).\n2. Escolhe o vencedor mais forte e escreve:\n   - headline: manchete satírica (máximo 15 palavras, tom sério de jornal real com viragem absurda, sem emojis nem exclamações)\n   - lead_paragraph: 2 a 3 frases em estilo jornalístico deadpan desenvolvendo a sátira\n   - ig_caption: legenda curta e seca para Instagram, terminando SEMPRE com \"Baseado em factos reais (${story.source_outlet}) — link da notícia original na bio.\"\n   - comedy_device: nome curto do recurso cómico usado\n\nDevolve APENAS JSON válido com as chaves exatas:\n{\"pitched_angles\":[\"...\",\"...\",\"...\",\"...\",\"...\"],\"headline\":\"...\",\"lead_paragraph\":\"...\",\"ig_caption\":\"...\",\"comedy_device\":\"...\"}`;\n\nreturn {\n  json: {\n    ...story,\n    fact_sheet: factSheet,\n    gemini_body: {\n      contents: [{ role: 'user', parts: [{ text: promptText }] }],\n      generationConfig: {\n        temperature: 0.85,\n        responseMimeType: 'application/json'\n      }\n    }\n  }\n};"
+      }
+    },
+    {
+      "id": "node-gemini-agent2",
+      "name": "HTTP: Agent 2 Pitch (Gemini)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3140,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://generativelanguage.googleapis.com/v1beta/models/' + ($env.GEMINI_MODEL || 'gemini-3.8-flash') + ':generateContent' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $env.GEMINI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.gemini_body) }}",
+        "options": {
+          "timeout": 45000
+        }
+      }
+    },
+    {
+      "id": "node-build-agent3",
+      "name": "Code: Build Agent 3 (Critic)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3360,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const story = $('Code: Build Agent 2 (Pitch)').item.json;\nconst rawText = $input.item.json.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\nconst cleaned = rawText.replace(/^```json\\s*/i, '').replace(/```$/i, '').trim();\n\nlet pitch = {};\ntry {\n  pitch = JSON.parse(cleaned);\n} catch (e) {\n  throw new Error('Agent 2 (Gemini) returned invalid JSON: ' + rawText.slice(0, 300));\n}\n\nconst groqModel = $env.GROQ_MODEL || 'openai/gpt-oss-120b';\n\nconst systemPrompt = `És o Agente 3 (Editor Crítico de Tom, Inclusividade e Anti-Desinformação) de \"A TorTuga Demente\".\nAvalia o rascunho face ao Fact Sheet original e à variante pedida (${story.target_variant}).\n\nMarca como REWRITE se:\n1. Inventa citações atribuídas a pessoas reais ou estatísticas que pareçam desinformação real em vez de sátira óbvia.\n2. Usa calão regional pesado ou mistura acidentalmente pt-PT e pt-BR no mesmo texto sem intenção cómica.\n3. A manchete ultrapassa 16 palavras, explica a piada ou é demasiado fraca.\n\nSe marcares REWRITE, fornece uma versão corrigida e mais afiada em improved_headline e improved_lead.\nDevolve APENAS JSON válido:\n{\"critic_status\":\"PASS\",\"critic_notes\":\"breve justificação\",\"improved_headline\":\"\",\"improved_lead\":\"\"}`;\n\nconst userPrompt = `FACT SHEET:\\n${JSON.stringify(story.fact_sheet)}\\n\\nRASCUNHO:\\n${JSON.stringify({\n  headline: pitch.headline,\n  lead_paragraph: pitch.lead_paragraph,\n  ig_caption: pitch.ig_caption\n})}`;\n\nreturn {\n  json: {\n    ...story,\n    pitch,\n    groq_body: {\n      model: groqModel,\n      temperature: 0.2,\n      response_format: { type: 'json_object' },\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    }\n  }\n};"
+      }
+    },
+    {
+      "id": "node-groq-agent3",
+      "name": "HTTP: Agent 3 Critic (Groq)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3580,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.GROQ_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.groq_body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "node-finalize",
+      "name": "Code: Prepare DB Payloads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3800,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const story = $('Code: Build Agent 3 (Critic)').item.json;\nconst rawCritic = $input.item.json.choices?.[0]?.message?.content || '{}';\nconst cleaned = rawCritic.replace(/^```json\\s*/i, '').replace(/```$/i, '').trim();\n\nlet critic = { critic_status: 'PASS', critic_notes: '' };\ntry {\n  critic = JSON.parse(cleaned);\n} catch (e) {}\n\nconst VALID_CRITIC = new Set(['PASS', 'REWRITE', 'FAIL']);\nconst criticStatus = VALID_CRITIC.has(critic.critic_status) ? critic.critic_status : 'PASS';\n\nconst finalHeadline = (criticStatus === 'REWRITE' && critic.improved_headline && critic.improved_headline.trim())\n  ? critic.improved_headline.trim()\n  : String(story.pitch.headline || story.original_title).trim();\n\nconst finalLead = (criticStatus === 'REWRITE' && critic.improved_lead && critic.improved_lead.trim())\n  ? critic.improved_lead.trim()\n  : String(story.pitch.lead_paragraph || '').trim();\n\nconst finalCaption = String(\n  story.pitch.ig_caption ||\n  `${finalHeadline}\\n\\nBaseado em factos reais (${story.source_outlet}) — link da notícia original na bio.`\n).trim();\n\nconst articlePayload = {\n  source_url: story.source_url,\n  source_outlet: story.source_outlet,\n  original_title: story.original_title,\n  scraped_markdown: story.scraped_markdown,\n  region_focus: story.region_focus,\n  satire_score: story.satire_score,\n  safety_passed: true,\n  status: 'drafted',\n  published_at: story.published_at\n};\n\nconst draftPayloadBase = {\n  category: story.category,\n  region_focus: story.region_focus,\n  language_variant: story.target_variant,\n  fact_sheet: story.fact_sheet,\n  pitched_angles: story.pitch.pitched_angles || [],\n  ai_headline: finalHeadline,\n  lead_paragraph: finalLead,\n  ig_caption: finalCaption,\n  comedy_device: story.pitch.comedy_device || 'deadpan',\n  critic_status: criticStatus,\n  critic_notes: critic.critic_notes || '',\n  approval_status: 'pending'\n};\n\nreturn {\n  json: {\n    source_url: story.source_url,\n    source_outlet: story.source_outlet,\n    article_payload: articlePayload,\n    draft_payload_base: draftPayloadBase\n  }\n};"
+      }
+    },
+    {
+      "id": "node-sb-save-article",
+      "name": "HTTP: Supabase Save Article",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4020,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/articles?on_conflict=source_url' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "resolution=merge-duplicates,return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.article_payload) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "node-attach-id",
+      "name": "Code: Attach Article ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4240,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const prev = $('Code: Prepare DB Payloads').item.json;\nconst rawSaved = $input.item.json.data || '[]';\nlet savedRows = [];\ntry {\n  savedRows = JSON.parse(rawSaved);\n} catch (e) {}\n\nconst articleId = Array.isArray(savedRows) ? savedRows[0]?.id : savedRows?.id;\nif (!articleId) {\n  throw new Error('Failed to retrieve saved article_id from Supabase: ' + rawSaved);\n}\n\nreturn {\n  json: {\n    source_url: prev.source_url,\n    source_outlet: prev.source_outlet,\n    draft_payload: {\n      ...prev.draft_payload_base,\n      article_id: articleId\n    }\n  }\n};"
+      }
+    },
+    {
+      "id": "node-sb-save-draft",
+      "name": "HTTP: Supabase Save Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4460,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/drafts' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.draft_payload) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "node-format-tg",
+      "name": "Code: Format Telegram Preview",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4680,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const prev = $('Code: Attach Article ID').item.json;\nconst rawDraft = $input.item.json.data || '[]';\nlet saved = {};\ntry {\n  const parsed = JSON.parse(rawDraft);\n  saved = Array.isArray(parsed) ? (parsed[0] || {}) : parsed;\n} catch (e) {}\n\nconst d = prev.draft_payload;\nconst editionTag = '#' + String(saved.edition_number || 1).padStart(4, '0');\n\nconst text = [\n  `🐢 A TORTUGA DEMENTE — RASCUNHO ${editionTag}`,\n  `📂 ${d.category} | 🌍 ${d.region_focus} | 🗣️ ${d.language_variant}`,\n  `🎭 Recurso: ${d.comedy_device} | 🔍 Crítico: ${d.critic_status}`,\n  d.critic_notes ? `📌 Notas: ${d.critic_notes}` : null,\n  '',\n  `📰 MANCHETE:`,\n  d.ai_headline,\n  '',\n  `📝 LEAD:`,\n  d.lead_paragraph,\n  '',\n  `💬 LEGENDA IG:`,\n  d.ig_caption,\n  '',\n  `🔗 NOTÍCIA ORIGINAL (${prev.source_outlet}):`,\n  prev.source_url\n].filter(line => line !== null).join('\\n');\n\nreturn {\n  json: {\n    telegram_body: {\n      chat_id: $env.TELEGRAM_CHAT_ID,\n      text,\n      disable_web_page_preview: false\n    }\n  }\n};"
+      }
+    },
+    {
+      "id": "node-tg-send",
+      "name": "HTTP: Telegram Send Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4900,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.telegram_body) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "RSS: RTP (PT)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS: Público (PT)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS: Observador (PT)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS: Cultura PT (Espetáculo)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS: G1 (BR)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS: BBC World (Global)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS: RTP (PT)": {
+      "main": [
+        [
+          {
+            "node": "Merge News Feeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS: Público (PT)": {
+      "main": [
+        [
+          {
+            "node": "Merge News Feeds",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "RSS: Observador (PT)": {
+      "main": [
+        [
+          {
+            "node": "Merge News Feeds",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "RSS: Cultura PT (Espetáculo)": {
+      "main": [
+        [
+          {
+            "node": "Merge News Feeds",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "RSS: G1 (BR)": {
+      "main": [
+        [
+          {
+            "node": "Merge News Feeds",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "RSS: BBC World (Global)": {
+      "main": [
+        [
+          {
+            "node": "Merge News Feeds",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Merge News Feeds": {
+      "main": [
+        [
+          {
+            "node": "Code: Pack News Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Pack News Batch": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Google Trends PT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Google Trends PT": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Supabase Seen URLs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Supabase Seen URLs": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Supabase Active Playbook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Supabase Active Playbook": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Gate 1 Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Gate 1 Payload": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Gate 1 Scorer (Groq)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Gate 1 Scorer (Groq)": {
+      "main": [
+        [
+          {
+            "node": "Code: Parse Gate 1 & Split",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Parse Gate 1 & Split": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Jina Article Scraper",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Jina Article Scraper": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Agent 1 (Facts)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Agent 1 (Facts)": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Agent 1 Facts (Groq)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Agent 1 Facts (Groq)": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Agent 2 (Pitch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Agent 2 (Pitch)": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Agent 2 Pitch (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Agent 2 Pitch (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Agent 3 (Critic)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Agent 3 (Critic)": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Agent 3 Critic (Groq)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Agent 3 Critic (Groq)": {
+      "main": [
+        [
+          {
+            "node": "Code: Prepare DB Payloads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prepare DB Payloads": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Supabase Save Article",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Supabase Save Article": {
+      "main": [
+        [
+          {
+            "node": "Code: Attach Article ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Attach Article ID": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Supabase Save Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Supabase Save Draft": {
+      "main": [
+        [
+          {
+            "node": "Code: Format Telegram Preview",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Format Telegram Preview": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Telegram Send Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Lisbon"
+  },
+  "tags": [
+    {
+      "name": "tortuga"
+    },
+    {
+      "name": "phase-1"
+    }
+  ]
+}
