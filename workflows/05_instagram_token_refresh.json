@@ -1,0 +1,453 @@
+{
+  "id": "tortugaPhase3TokenRefresh",
+  "name": "05_TorTuga_Phase3_Social_Token_Guard",
+  "active": false,
+  "nodes": [
+    {
+      "id": "p5-schedule",
+      "name": "Refresh & Check Every 15 Days",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "p5-manual",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        460
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "p5-sb-get-state",
+      "name": "HTTP: SB Get Social Tokens",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        380
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/system_state?id=eq.1&select=meta_system_user_token,fb_page_id,ig_user_id,threads_user_id,threads_access_token' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p5-resolve-tokens",
+      "name": "Code: Resolve Active Social Tokens",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "let rows = [];\ntry { rows = JSON.parse($input.first().json.data || '[]'); } catch (e) {}\nconst row = (Array.isArray(rows) ? rows[0] : rows) || {};\nconst metaToken = String(row.meta_system_user_token || $env.META_SYSTEM_USER_TOKEN || '').trim();\nconst threadsToken = String(row.threads_access_token || $env.THREADS_ACCESS_TOKEN || '').trim();\nconst threadsUid = String(row.threads_user_id || $env.THREADS_USER_ID || '').trim();\nconst graphVer = String($env.META_GRAPH_VERSION || 'v25.0').trim();\n\nif (!metaToken && !threadsToken) {\n  return [];\n}\n\nreturn [{\n  json: {\n    has_meta: Boolean(metaToken),\n    meta_token: metaToken,\n    graph_ver: graphVer,\n    has_threads: Boolean(threadsToken),\n    threads_token: threadsToken,\n    threads_uid: threadsUid\n  }\n}];"
+      }
+    },
+    {
+      "id": "p5-if-meta",
+      "name": "IF: Has Meta System Token?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        700,
+        260
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-has-meta",
+              "leftValue": "={{ $json.has_meta }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p5-meta-ping",
+      "name": "HTTP: Meta System Token Health Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        180
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://graph.facebook.com/' + $json.graph_ver + '/me?fields=id,name' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $json.meta_token }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p5-tg-meta-dead",
+      "name": "HTTP: TG Alert Meta Token Invalid",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        240
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_CHAT_ID, text: '⚠️ META SYSTEM USER TOKEN INVALID!\\nInstagram & Facebook publishing will fail until you generate a new System User token in business.facebook.com and run make wizard.\\nError: ' + String($json.error?.message || $json.message || 'Unknown error').slice(0, 300) }) }}"
+      }
+    },
+    {
+      "id": "p5-if-threads",
+      "name": "IF: Has Threads Token?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        700,
+        500
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-has-th",
+              "leftValue": "={{ $json.has_threads }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p5-th-refresh",
+      "name": "HTTP: Threads Refresh 60-Day Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        480
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://graph.threads.com/refresh_access_token?grant_type=th_refresh_token&access_token=' + encodeURIComponent($json.threads_token) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p5-sb-save-th",
+      "name": "HTTP: SB Save Refreshed Threads Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        420
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/system_state?id=eq.1' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ threads_access_token: $json.access_token, threads_user_id: $('Code: Resolve Active Social Tokens').first().json.threads_uid || null, threads_token_refreshed_at: new Date().toISOString(), threads_token_expires_at: new Date(Date.now() + (Number($json.expires_in || 5184000) * 1000)).toISOString(), updated_at: new Date().toISOString() }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p5-tg-th-ok",
+      "name": "HTTP: TG Confirm Threads Refresh",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_CHAT_ID, text: '🔑 Threads 60-day access token refreshed automatically! (Meta System User token for IG + FB is never-expiring.)' }) }}"
+      }
+    },
+    {
+      "id": "p5-tg-th-fail",
+      "name": "HTTP: TG Alert Threads Refresh Failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        580
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_CHAT_ID, text: '⚠️ Threads token auto-refresh failed! Regenerate it in Meta Developer Dashboard (User Token Generator) before it expires.\\nError: ' + String($json.error?.message || $json.message || 'Unknown error').slice(0, 300) }) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Refresh & Check Every 15 Days": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Get Social Tokens",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Get Social Tokens",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Get Social Tokens": {
+      "main": [
+        [
+          {
+            "node": "Code: Resolve Active Social Tokens",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Resolve Active Social Tokens": {
+      "main": [
+        [
+          {
+            "node": "IF: Has Meta System Token?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "IF: Has Threads Token?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Has Meta System Token?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Meta System Token Health Check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "HTTP: Meta System Token Health Check": {
+      "main": [
+        [],
+        [
+          {
+            "node": "HTTP: TG Alert Meta Token Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Has Threads Token?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Threads Refresh 60-Day Token",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "HTTP: Threads Refresh 60-Day Token": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Save Refreshed Threads Token",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: TG Alert Threads Refresh Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Save Refreshed Threads Token": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Confirm Threads Refresh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Lisbon"
+  },
+  "tags": [
+    {
+      "name": "tortuga"
+    },
+    {
+      "name": "phase-3"
+    }
+  ]
+}

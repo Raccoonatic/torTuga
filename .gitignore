@@ -1,3 +1,7 @@
-# Envirorment stuff
-	.env
-	.state/
+# Environment & local runtime state
+.env
+.state/
+
+# Local test renders & repomix snapshots
+test_card.jpg
+repomix-output.xml

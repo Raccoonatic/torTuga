@@ -7,7 +7,7 @@
 #    By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█        #
 #                                                    ███████░░░░███████        #
 #    Created: 2026/12/08 11:33:09 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░       #
-#    Updated: 2026/12/08 11:51:18 by Mapache            ▒ ░██  ██░ ▒           #
+#    Updated: 2026/12/08 23:45:06 by Mapache            ▒ ░██  ██░ ▒           #
 #                                                          ██████              #
 #                                                                              #
 # **************************************************************************** #
@@ -29,6 +29,9 @@ sleep 0.25; echo -n -e "."
 sleep 0.25; echo -e ".${RSET}\n"
 
 compose_cmd down -v --remove-orphans >/dev/null 2>&1 || true
+while IFS= read -r vol; do
+  [ -n "$vol" ] && docker_cmd volume rm "$vol" >/dev/null 2>&1 || true
+done < <(docker_cmd volume ls -q | grep -E '_n8n_data$' || true)
 rm -rf .env .state/
 
 echo -e "${LIME}✓ Clean slate restored! Run ${ORNG}make${LIME} to start fresh.${RSET}\n"

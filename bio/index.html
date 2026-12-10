@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A TorTuga Demente — Fontes & Arquivo</title>
+  <meta name="description" content="Notícias parciais e sem veracidade à velocidade de um réptil sem juízo. Arquivo oficial de publicações e fontes originais de @tortugademente." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@800&family=IBM+Plex+Mono:wght@600;700&family=IBM+Plex+Sans:wght@400;500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #09090B;
+      --surface: #111115;
+      --ink: #FAFAFA;
+      --muted: #A1A1AA;
+      --mint: #00FF8C;
+      --nacionais: #FF8800;
+      --politica: #FF004C;
+      --internacionais: #00E5FF;
+      --gente: #C433FF;
+      --desporto: #1A85FF;
+      --espetaculo: #FFE600;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background-color: var(--bg);
+      background-image: radial-gradient(rgba(250, 250, 250, 0.09) 1px, transparent 1px);
+      background-size: 18px 18px;
+      color: var(--ink);
+      font-family: 'IBM Plex Sans', system-ui, sans-serif;
+      line-height: 1.5;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* Satirical Top Ticker (Homage to El Chigüire Bipolar) */
+    .ticker-wrap {
+      background: var(--mint);
+      color: #09090B;
+      border-bottom: 3px solid #09090B;
+      overflow: hidden;
+      white-space: nowrap;
+      font-family: 'IBM Plex Mono', monospace;
+      font-weight: 700;
+      font-size: 0.78rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 8px 0;
+    }
+    .ticker-track {
+      display: inline-block;
+      padding-left: 100%;
+      animation: ticker-scroll 28s linear infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .ticker-track { animation: none; padding-left: 16px; }
+    }
+    @keyframes ticker-scroll {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-100%); }
+    }
+
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 28px 16px 64px;
+    }
+
+    /* Header Block */
+    .masthead {
+      background: var(--surface);
+      border: 3px solid var(--ink);
+      box-shadow: 6px 6px 0 var(--mint);
+      padding: 22px 24px;
+      margin-bottom: 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .brand-logo {
+      max-height: 58px;
+      width: auto;
+      display: block;
+    }
+    .brand-fallback {
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 800;
+      font-size: clamp(1.7rem, 4vw, 2.3rem);
+      letter-spacing: -0.03em;
+      line-height: 1;
+    }
+    .brand-fallback .tuga { color: var(--mint); }
+    .tagline {
+      font-family: 'IBM Plex Mono', monospace;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 6px;
+      max-width: 52ch;
+    }
+    .ig-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--mint);
+      color: #09090B;
+      text-decoration: none;
+      font-family: 'IBM Plex Mono', monospace;
+      font-weight: 700;
+      font-size: 0.85rem;
+      padding: 10px 16px;
+      border: 3px solid #09090B;
+      box-shadow: 4px 4px 0 var(--ink);
+      transition: transform 0.12s ease;
+    }
+    .ig-cta:hover { transform: translate(-2px, -2px); }
+
+    /* Category Filter Bar */
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    .filter-btn {
+      background: var(--surface);
+      color: var(--ink);
+      border: 2px solid #2E2E36;
+      padding: 7px 13px;
+      font-family: 'IBM Plex Mono', monospace;
+      font-weight: 700;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      cursor: pointer;
+      transition: transform 0.1s ease, border-color 0.1s ease;
+    }
+    .filter-btn:hover { transform: translateY(-1px); border-color: var(--ink); }
+    .filter-btn.active {
+      background: var(--mint);
+      color: #09090B;
+      border-color: var(--ink);
+      box-shadow: 3px 3px 0 var(--ink);
+    }
+
+    /* Post Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 24px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 3px solid var(--ink);
+      box-shadow: 6px 6px 0 var(--cat-color, var(--mint));
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .card-media {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 5;
+      background: #000;
+      border-bottom: 3px solid var(--ink);
+      overflow: hidden;
+    }
+    .card-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .card-body {
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      gap: 10px;
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: 'IBM Plex Mono', monospace;
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+    .cat-pill {
+      background: var(--cat-color, var(--mint));
+      color: #09090B;
+      padding: 3px 8px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+    .edition-id {
+      background: #09090B;
+      color: var(--ink);
+      border: 2px solid var(--ink);
+      padding: 2px 7px;
+      box-shadow: -2px -2px 0 var(--mint), 2px 2px 0 var(--gente);
+    }
+
+    .card-headline {
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 800;
+      font-size: 1.32rem;
+      line-height: 1.08;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+
+    .card-lead {
+      font-size: 0.94rem;
+      color: #D4D4D8;
+      flex: 1;
+    }
+
+    .card-actions {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .btn-source {
+      flex: 1;
+      text-align: center;
+      text-decoration: none;
+      background: var(--ink);
+      color: #09090B;
+      font-family: 'IBM Plex Mono', monospace;
+      font-weight: 700;
+      font-size: 0.8rem;
+      padding: 10px 12px;
+      border: 2px solid #09090B;
+      box-shadow: 3px 3px 0 var(--cat-color, var(--mint));
+      transition: transform 0.1s ease;
+    }
+    .btn-source:hover { transform: translate(-1px, -1px); }
+
+    .btn-ig {
+      text-decoration: none;
+      background: transparent;
+      color: var(--ink);
+      font-family: 'IBM Plex Mono', monospace;
+      font-weight: 700;
+      font-size: 0.8rem;
+      padding: 10px 12px;
+      border: 2px solid #3F3F46;
+    }
+    .btn-ig:hover { border-color: var(--mint); color: var(--mint); }
+
+    .status-box {
+      background: var(--surface);
+      border: 3px solid var(--ink);
+      padding: 32px;
+      text-align: center;
+      font-family: 'IBM Plex Mono', monospace;
+      color: var(--muted);
+    }
+
+    footer {
+      margin-top: 48px;
+      border-top: 1px solid #27272A;
+      padding-top: 18px;
+      font-family: 'IBM Plex Mono', monospace;
+      font-size: 0.75rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="ticker-wrap">
+    <div class="ticker-track">
+      🐢 ÚLTIMA HORA: SÁTIRA BASEADA EM FACTOS REAIS • RENDA MÉDIA DE UM T1 EM LISBOA: 2 RINS E MEIO • SEGUNDOS SEM GREVE NA CP: 0 • TODAS AS NOTÍCIAS ORIGINAIS ABAIXO • @TORTUGADEMENTE 🐢
+    </div>
+  </div>
+
+  <div class="container">
+    <header class="masthead">
+      <div>
+        <div class="brand-lockup">
+          <img
+            src="./logo.png"
+            alt="A TorTuga Demente"
+            class="brand-logo"
+            onerror="this.style.display='none'; document.getElementById('wordmark-fb').style.display='block';"
+          />
+          <div id="wordmark-fb" class="brand-fallback" style="display:none;">
+            Tor<span class="tuga">Tuga</span> Demente
+          </div>
+        </div>
+        <p class="tagline">Notícias parciais e sem veracidade à velocidade de um réptil sem juízo. Clica abaixo para ler a notícia real que inspirou cada post.</p>
+      </div>
+      <a class="ig-cta" href="https://instagram.com/tortugademente" target="_blank" rel="noopener noreferrer">
+        @tortugademente ↗
+      </a>
+    </header>
+
+    <nav class="filters" id="filters"></nav>
+
+    <main id="feed" class="grid">
+      <div class="status-box" style="grid-column: 1 / -1;">A carregar arquivo da redação...</div>
+    </main>
+
+    <footer>
+      <span>© 2026 A TorTuga Demente — Sátira Lusófona</span>
+      <span>Conteúdo humorístico • Fontes reais creditadas em cada edição</span>
+    </footer>
+  </div>
+
+  <script>
+    // =========================================================================
+    // CONFIGURE THESE TWO PUBLIC VALUES BEFORE DEPLOYING TO CLOUDFLARE PAGES
+    // (Anon key is safe in frontend JS — RLS restricts access strictly to published posts)
+    // =========================================================================
+    const SUPABASE_URL = 'https://dvrwzxuhcljqsybpwlbh.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_quprav-R-jl_kxbwqT5m-A_XMY-HybB';
+
+    const CATEGORIES = [
+      { key: 'ALL', label: 'Todas', color: '#00FF8C' },
+      { key: 'Nacionais', label: 'Nacionais', color: '#FF8800' },
+      { key: 'Política', label: 'Política', color: '#FF004C' },
+      { key: 'Internacionais', label: 'Internacionais', color: '#00E5FF' },
+      { key: 'Gente', label: 'Gente', color: '#C433FF' },
+      { key: 'Desporto', label: 'Desporto', color: '#1A85FF' },
+      { key: 'Espetáculo', label: 'Espetáculo', color: '#FFE600' }
+    ];
+
+    const CAT_COLOR = Object.fromEntries(CATEGORIES.map(c => [c.key, c.color]));
+    let activeCategory = 'ALL';
+    let allPosts = [];
+
+    function esc(str) {
+      return String(str || '').replace(/[&<>"']/g, m => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
+    }
+
+    function renderFilters() {
+      const nav = document.getElementById('filters');
+      nav.innerHTML = CATEGORIES.map(c => `
+        <button class="filter-btn ${activeCategory === c.key ? 'active' : ''}" data-cat="${esc(c.key)}">
+          ${esc(c.label)}
+        </button>
+      `).join('');
+
+      nav.querySelectorAll('.filter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeCategory = btn.dataset.cat;
+          renderFilters();
+          renderPosts();
+        });
+      });
+    }
+
+    function renderPosts() {
+      const feed = document.getElementById('feed');
+      const filtered = activeCategory === 'ALL'
+        ? allPosts
+        : allPosts.filter(p => p.category === activeCategory);
+
+      if (filtered.length === 0) {
+        feed.innerHTML = `<div class="status-box" style="grid-column: 1 / -1;">Ainda não há edições publicadas nesta categoria.</div>`;
+        return;
+      }
+
+      feed.innerHTML = filtered.map(p => {
+        const color = CAT_COLOR[p.category] || '#00FF8C';
+        const edition = '#' + String(p.edition_number || 1).padStart(4, '0');
+        const hasRealSource = p.source_url && /^https?:\/\//i.test(p.source_url);
+        const hasIgLink = p.ig_permalink && /^https?:\/\//i.test(p.ig_permalink);
+
+        return `
+          <article class="card" style="--cat-color: ${color};">
+            ${p.card_image_url ? `
+              <div class="card-media">
+                <img src="${esc(p.card_image_url)}" alt="${esc(p.headline)}" loading="lazy" />
+              </div>
+            ` : ''}
+            <div class="card-body">
+              <div class="meta-row">
+                <span class="cat-pill">${esc(p.category)}</span>
+                <span class="edition-id">${edition}</span>
+              </div>
+              <h2 class="card-headline">${esc(p.headline)}</h2>
+              <p class="card-lead">${esc(p.lead_paragraph)}</p>
+              <div class="card-actions">
+                ${hasRealSource ? `
+                  <a class="btn-source" href="${esc(p.source_url)}" target="_blank" rel="noopener noreferrer">
+                    Ler Notícia Original (${esc(p.source_outlet || 'Fonte')}) ↗
+                  </a>
+                ` : ''}
+                ${hasIgLink ? `
+                  <a class="btn-ig" href="${esc(p.ig_permalink)}" target="_blank" rel="noopener noreferrer">
+                    IG ↗
+                  </a>
+                ` : ''}
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    async function loadPosts() {
+      const feed = document.getElementById('feed');
+      if (SUPABASE_URL.includes('YOUR-PROJECT-REF')) {
+        feed.innerHTML = `<div class="status-box" style="grid-column: 1 / -1;">Configura SUPABASE_URL e SUPABASE_ANON_KEY no fundo de bio/index.html para ativar o arquivo em tempo real.</div>`;
+        return;
+      }
+
+      try {
+        const res = await fetch(`${SUPABASE_URL.replace(/\/+$/, '')}/rest/v1/rpc/get_public_bio_posts`, {
+          method: 'POST',
+          headers: {
+            'apikey': SUPABASE_ANON_KEY,
+            'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ p_limit: 40 })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        allPosts = await res.json();
+        renderPosts();
+      } catch (err) {
+        feed.innerHTML = `<div class="status-box" style="grid-column: 1 / -1;">Erro ao carregar edições (${esc(err.message)}).</div>`;
+      }
+    }
+
+    renderFilters();
+    loadPosts();
+  </script>
+</body>
+</html>

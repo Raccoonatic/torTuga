@@ -7,7 +7,7 @@
 #    By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█        #
 #                                                    ███████░░░░███████        #
 #    Created: 2026/12/08 11:32:12 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░       #
-#    Updated: 2026/12/08 11:41:02 by Mapache            ▒ ░██  ██░ ▒           #
+#    Updated: 2026/12/08 23:55:44 by Mapache            ▒ ░██  ██░ ▒           #
 #                                                          ██████              #
 #                                                                              #
 # **************************************************************************** #
@@ -23,20 +23,31 @@ if ! env_is_set "SUPABASE_DB_URL"; then
 fi
 
 DB_URL="$(get_env "SUPABASE_DB_URL")"
-mkdir -p .state
+mkdir -p .state/db
+rm -f .state/db_schema_v1.done
 
-# Check if all 4 core tables already exist
-EXISTING_TABLES="$(docker_cmd run --rm postgres:16-alpine \
-  psql "$DB_URL" -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('articles','drafts','metrics','editorial_playbook');" 2>/dev/null || echo "0")"
+shopt -s nullglob
+SQL_FILES=(database/*.sql)
+shopt -u nullglob
 
-if [ "$EXISTING_TABLES" = "4" ] && [ -f ".state/db_schema_v1.done" ]; then
-  echo -e "${MINT}✓ Supabase tables & Playbook v1 are already initialized. ${NEOR}Skipping...${RSET}"
+if [ ${#SQL_FILES[@]} -eq 0 ]; then
+  echo -e "${ORNG}⚠ No SQL files found in database/. ${NEOR}Skipping...${RSET}"
   exit 0
 fi
 
-for file in database/*.sql; do
+for file in "${SQL_FILES[@]}"; do
+  base="$(basename "$file")"
+  hash_file=".state/db/${base}.sha256"
+  current_hash="$(sha256sum "$file" | awk '{print $1}')"
+
+  if [ -f "$hash_file" ] && [ "$(cat "$hash_file")" = "$current_hash" ]; then
+    echo -e "${MINT}✓ Schema ${B_WI}'${LIME}${base}${B_WI}' ${MINT}is already applied and unchanged. ${NEOR}Skipping...${RSET}"
+    continue
+  fi
+
   echo -e "${BABY}➔ ${MINT}Applying ${file}...${RSET}"
   if OUTPUT="$(docker_cmd run --rm -i postgres:16-alpine psql "$DB_URL" -v ON_ERROR_STOP=1 < "$file" 2>&1)"; then
+    printf '%s' "$current_hash" > "$hash_file"
     echo -e "${LIME}✓ Success (${file})${RSET}"
   else
     echo -e "${BLOD}❌ ERROR applying ${file}:${RSET}\n${OUTPUT}"
@@ -44,5 +55,4 @@ for file in database/*.sql; do
   fi
 done
 
-touch .state/db_schema_v1.done
 echo -e "\n${LIME}✓ Supabase blueprints processed successfully!${RSET} 🐢"

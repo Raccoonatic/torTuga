@@ -16,6 +16,21 @@ services:
     volumes:
       - n8n_data:/home/node/.n8n
       - ./workflows:/home/node/workflows
+  satori:
+    build: ./satori
+    container_name: tortuga-satori
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    volumes:
+      - ./.assets/Brand/.png/Logo+Logotype.png:/app/assets/Logo+Logotype.png:ro
+
+  # Uncomment once CLOUDFLARE_TUNNEL_TOKEN and WEBHOOK_URL are set in .env:
+  # cloudflared:
+  #   image: cloudflare/cloudflared:latest
+  #   container_name: tortuga-tunnel
+  #   restart: unless-stopped
+  #   command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
 
 volumes:
   n8n_data:

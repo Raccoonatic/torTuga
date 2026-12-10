@@ -1,0 +1,4080 @@
+{
+  "id": "tortugaPhase2TelegramLoop",
+  "name": "03_TorTuga_Phase2_Telegram_Approval",
+  "active": false,
+  "nodes": [
+    {
+      "id": "p3-schedule",
+      "name": "Poll Telegram Every 10s",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        460
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 10
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "p3-read-offset",
+      "name": "Code: Read Polling Offset",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        460
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const staticData = $getWorkflowStaticData('global');\nconst offset = Number(staticData.last_update_id || 0);\nreturn [{ json: { offset } }];"
+      }
+    },
+    {
+      "id": "p3-tg-updates",
+      "name": "HTTP: Telegram getUpdates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        460
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/getUpdates?offset=' + $json.offset + '&timeout=0' }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-parse-updates",
+      "name": "Code: Parse Telegram Updates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        460
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const resp = $input.first().json || {};\nconst updates = Array.isArray(resp.result) ? resp.result : [];\nif (updates.length === 0) {\n  return [];\n}\n\nconst staticData = $getWorkflowStaticData('global');\nconst maxId = Math.max(...updates.map(u => Number(u.update_id || 0)));\nconst nextOffset = maxId > 0 ? maxId + 1 : 0;\nif (nextOffset > 0) {\n  staticData.last_update_id = nextOffset;\n}\n\nconst ownerChatId = String($env.TELEGRAM_CHAT_ID || '').trim();\nconst REJECT_MAP = {\n  nf: 'Not Funny',\n  sp: 'Not Funny',\n  bt: 'Bad Topic',\n  tm: 'Bad Topic'\n};\n\nconst stripAngleBrackets = (s) => {\n  const t = String(s || '').trim();\n  return (t.startsWith('<') && t.endsWith('>') && t.length > 2) ? t.slice(1, -1).trim() : t;\n};\n\nconst seenKeys = new Set();\nconst actions = [];\n\nfor (const u of updates) {\n  if (u.callback_query) {\n    const cb = u.callback_query;\n    const chatId = String(cb.message?.chat?.id || cb.from?.id || '');\n    if (ownerChatId && chatId !== ownerChatId) continue;\n\n    const data = String(cb.data || '');\n    const messageId = cb.message?.message_id;\n    const origCaption = String(cb.message?.caption || cb.message?.text || '');\n    const callbackId = cb.id;\n\n    if (data.startsWith('ok:')) {\n      const draftId = data.slice(3);\n      const dedup = `ok:${draftId}`;\n      if (seenKeys.has(dedup)) continue;\n      seenKeys.add(dedup);\n      actions.push({\n        json: {\n          next_offset: nextOffset,\n          action: 'approve',\n          draft_id: draftId,\n          chat_id: chatId,\n          message_id: messageId,\n          callback_id: callbackId,\n          orig_caption: origCaption\n        }\n      });\n    } else if (data.startsWith('rj:')) {\n      const parts = data.split(':');\n      const reason = REJECT_MAP[parts[1]] || 'Not Funny';\n      const draftId = parts.slice(2).join(':');\n      const dedup = `rj:${draftId}`;\n      if (seenKeys.has(dedup)) continue;\n      seenKeys.add(dedup);\n      const updatedCaption = (origCaption.slice(0, 940) + `\\n\\n❌ STATUS: REJECTED (${reason})`).slice(0, 1020);\n      actions.push({\n        json: {\n          next_offset: nextOffset,\n          action: 'reject',\n          draft_id: draftId,\n          rejection_reason: reason,\n          chat_id: chatId,\n          message_id: messageId,\n          callback_id: callbackId,\n          updated_caption: updatedCaption\n        }\n      });\n    } else if (data.startsWith('ed:')) {\n      const draftId = data.slice(3);\n      const dedup = `ed:${draftId}`;\n      if (seenKeys.has(dedup)) continue;\n      seenKeys.add(dedup);\n      const updatedCaption = (origCaption.slice(0, 940) + '\\n\\n✏️ STATUS: AWAITING NEW HEADLINE...').slice(0, 1020);\n      actions.push({\n        json: {\n          next_offset: nextOffset,\n          action: 'edit_start',\n          draft_id: draftId,\n          chat_id: chatId,\n          message_id: messageId,\n          callback_id: callbackId,\n          updated_caption: updatedCaption\n        }\n      });\n    } else if (data.startsWith('rr:')) {\n      const draftId = data.slice(3);\n      const dedup = `rr:${draftId}`;\n      if (seenKeys.has(dedup)) continue;\n      seenKeys.add(dedup);\n      const updatedCaption = (origCaption.slice(0, 950) + '\\n\\n🔄 STATUS: REROLLING...').slice(0, 1020);\n      actions.push({\n        json: {\n          next_offset: nextOffset,\n          action: 'reroll',\n          draft_id: draftId,\n          chat_id: chatId,\n          message_id: messageId,\n          callback_id: callbackId,\n          updated_caption: updatedCaption\n        }\n      });\n    }\n  } else if (u.message && u.message.text) {\n    const msg = u.message;\n    const chatId = String(msg.chat?.id || '');\n    if (ownerChatId && chatId !== ownerChatId) continue;\n\n    const text = String(msg.text || '').trim();\n    if (!text) continue;\n    const firstToken = text.split(/\\s+/)[0];\n    const cmd = firstToken.toLowerCase().replace(/@.*$/, '');\n    const restText = stripAngleBrackets(text.slice(firstToken.length).trim());\n    const replyToText = String(msg.reply_to_message?.text || '');\n\n    if (cmd === '/stop' || cmd === '/kill' || cmd === '/pause') {\n      actions.push({ json: { next_offset: nextOffset, action: 'system_cmd', cmd: 'stop', chat_id: chatId } });\n    } else if (cmd === '/start' || cmd === '/resume') {\n      actions.push({ json: { next_offset: nextOffset, action: 'system_cmd', cmd: 'start', chat_id: chatId } });\n    } else if (cmd === '/status') {\n      actions.push({ json: { next_offset: nextOffset, action: 'system_cmd', cmd: 'status', chat_id: chatId } });\n    } else if (cmd === '/help') {\n      actions.push({ json: { next_offset: nextOffset, action: 'system_cmd', cmd: 'help', chat_id: chatId } });\n    } else if (cmd === '/queue') {\n      actions.push({ json: { next_offset: nextOffset, action: 'queue_view', chat_id: chatId } });\n    } else if (cmd === '/create' || cmd === '/new') {\n      actions.push({\n        json: {\n          next_offset: nextOffset,\n          action: restText ? 'manual_create' : 'manual_prompt_start',\n          manual_prompt: restText,\n          chat_id: chatId\n        }\n      });\n    } else if (!text.startsWith('/')) {\n      // If user sent bare /create and then their prompt within the SAME 10s poll window, merge them!\n      const prev = actions[actions.length - 1];\n      if (prev && prev.json.action === 'manual_prompt_start' && prev.json.chat_id === chatId) {\n        prev.json.action = 'manual_create';\n        prev.json.manual_prompt = stripAngleBrackets(text);\n      } else {\n        actions.push({\n          json: {\n            next_offset: nextOffset,\n            action: 'text_reply',\n            reply_text: stripAngleBrackets(text),\n            reply_to_text: replyToText,\n            chat_id: chatId,\n            reply_message_id: msg.message_id\n          }\n        });\n      }\n    }\n  }\n}\n\nreturn actions;"
+      }
+    },
+    {
+      "id": "p3-tg-ack-offset",
+      "name": "HTTP: Telegram Ack Offset",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        460
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/getUpdates?offset=' + $json.next_offset + '&limit=1&timeout=0' }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-restore-actions",
+      "name": "Code: Restore Parsed Actions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        460
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $('Code: Parse Telegram Updates').all();"
+      }
+    },
+    {
+      "id": "p3-switch-action",
+      "name": "Switch: Route Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1340,
+        460
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-approve",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "approve",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "approve"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-reject",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "reject",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reject"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-edit-start",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "edit_start",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "edit_start"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-text-reply",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "text_reply",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "text_reply"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-reroll",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "reroll",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reroll"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-manual-start",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "manual_prompt_start",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "manual_prompt_start"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-manual-create",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "manual_create",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "manual_create"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-queue",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "queue_view",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "queue_view"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-system-cmd",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "system_cmd",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "system_cmd"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p3-approve-stash",
+      "name": "Code: Stash Approve Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        -320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "p3-sb-approve-enqueue",
+      "name": "HTTP: SB Approve & Enqueue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1860,
+        -320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/rpc/enqueue_draft_for_publishing' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ p_draft_id: $json.draft_id, p_approval_status: 'approved' }) }}"
+      }
+    },
+    {
+      "id": "p3-format-approve",
+      "name": "Code: Format Approve Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2080,
+        -320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const evts = $('Code: Stash Approve Event').all();\nconst results = $input.all();\nconst out = [];\nfor (let i = 0; i < evts.length; i++) {\n  const ev = evts[i].json;\n  const q = results[i]?.json || {};\n  const prio = q.is_manual_priority ? '⚡ PRIORITY ' : '';\n  const pos = q.queue_position || 1;\n  const when = q.scheduled_lisbon_str || 'next slot';\n  const updatedCaption = (String(ev.orig_caption || '').slice(0, 930) + `\\n\\n✅ STATUS: ${prio}APPROVED — Queued #${pos} (${when})`).slice(0, 1020);\n  out.push({\n    json: {\n      chat_id: ev.chat_id,\n      message_id: ev.message_id,\n      callback_id: ev.callback_id,\n      toast_text: `✅ Approved! Queued #${pos} for ${when}`,\n      updated_caption: updatedCaption\n    }\n  });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "p3-tg-ans-approve",
+      "name": "HTTP: TG Toast Approved",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2300,
+        -320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/answerCallbackQuery' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ callback_query_id: $json.callback_id, text: $json.toast_text }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-tg-mark-approved",
+      "name": "HTTP: TG Mark Approved",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2520,
+        -320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/editMessageCaption' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $('Code: Format Approve Response').item.json.chat_id, message_id: $('Code: Format Approve Response').item.json.message_id, caption: $('Code: Format Approve Response').item.json.updated_caption, reply_markup: { inline_keyboard: [] } }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-reject-stash",
+      "name": "Code: Stash Reject Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        -140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "p3-sb-reject",
+      "name": "HTTP: SB Reject Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1860,
+        -140
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/drafts?id=eq.' + $json.draft_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ approval_status: 'rejected', rejection_reason: $json.rejection_reason }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-format-reject",
+      "name": "Code: Format Reject Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2080,
+        -140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const evts = $('Code: Stash Reject Event').all();\nreturn evts.map(e => ({\n  json: {\n    chat_id: e.json.chat_id,\n    message_id: e.json.message_id,\n    callback_id: e.json.callback_id,\n    toast_text: `🗑️ Rejected: ${e.json.rejection_reason}`,\n    updated_caption: e.json.updated_caption\n  }\n}));"
+      }
+    },
+    {
+      "id": "p3-tg-ans-reject",
+      "name": "HTTP: TG Toast Rejected",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2300,
+        -140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/answerCallbackQuery' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ callback_query_id: $json.callback_id, text: $json.toast_text }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-tg-mark-rejected",
+      "name": "HTTP: TG Mark Rejected",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2520,
+        -140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/editMessageCaption' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $('Code: Format Reject Response').item.json.chat_id, message_id: $('Code: Format Reject Response').item.json.message_id, caption: $('Code: Format Reject Response').item.json.updated_caption, reply_markup: { inline_keyboard: [] } }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-edit-stash",
+      "name": "Code: Stash Edit Start",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        40
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "p3-sb-set-editing",
+      "name": "HTTP: SB Set Editing",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1860,
+        40
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/drafts?id=eq.' + $json.draft_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ approval_status: 'editing' }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-restore-edit",
+      "name": "Code: Restore Edit Start",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2080,
+        40
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $('Code: Stash Edit Start').all();"
+      }
+    },
+    {
+      "id": "p3-tg-ans-edit",
+      "name": "HTTP: TG Toast Edit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2300,
+        40
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/answerCallbackQuery' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ callback_query_id: $json.callback_id, text: '✏️ Reply with the new headline now!' }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-tg-mark-editing",
+      "name": "HTTP: TG Mark Editing",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2520,
+        40
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/editMessageCaption' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $('Code: Restore Edit Start').item.json.chat_id, message_id: $('Code: Restore Edit Start').item.json.message_id, caption: $('Code: Restore Edit Start').item.json.updated_caption, reply_markup: { inline_keyboard: [] } }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-tg-ask-headline",
+      "name": "HTTP: TG Ask New Headline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2740,
+        40
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $('Code: Restore Edit Start').item.json.chat_id, text: '✏️ Send the new headline now (max ~15 words). The card will automatically re-render over the same artwork and enter the publishing queue:', reply_markup: { force_reply: true } }) }}"
+      }
+    },
+    {
+      "id": "p3-reply-stash",
+      "name": "Code: Stash Text Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "p3-sb-find-editing",
+      "name": "HTTP: SB Find Editing Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1860,
+        240
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/drafts?approval_status=eq.editing&order=created_at.desc&limit=1' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-sb-check-awaiting-manual",
+      "name": "HTTP: SB Check Awaiting Manual Prompt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2080,
+        240
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/system_state?id=eq.1&select=awaiting_manual_prompt' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-classify-reply",
+      "name": "Code: Classify Text Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2300,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const replyEvt = $('Code: Stash Text Reply').first().json;\nconst replyTo = String(replyEvt.reply_to_text || '');\n\nlet editRows = [];\ntry { editRows = JSON.parse($('HTTP: SB Find Editing Draft').first().json.data || '[]'); } catch (e) {}\nconst editDraft = Array.isArray(editRows) ? editRows[0] : editRows;\n\nlet stateRows = [];\ntry { stateRows = JSON.parse($input.first().json.data || '[]'); } catch (e) {}\nconst awaitingManual = Boolean((Array.isArray(stateRows) ? stateRows[0] : stateRows)?.awaiting_manual_prompt);\n\nconst buildEditItem = () => {\n  const sbBase = $env.SUPABASE_URL.replace(/\\/+$/, '');\n  const rawUrl = `${sbBase}/storage/v1/object/public/cards/raw_${editDraft.id}.jpg`;\n  const cardPath = `card_${editDraft.id}.jpg`;\n  const cardUrl = `${sbBase}/storage/v1/object/public/cards/${cardPath}`;\n  const editionTag = editDraft.edition_number ? ('#' + String(editDraft.edition_number).padStart(4, '0')) : '(DRAFT)';\n  return [{\n    json: {\n      reply_mode: 'edit_headline',\n      draft_id: editDraft.id,\n      edition_tag: editionTag,\n      edited_headline: replyEvt.reply_text,\n      chat_id: replyEvt.chat_id,\n      card_storage_path: cardPath,\n      card_image_url: cardUrl,\n      satori_body: {\n        headline: replyEvt.reply_text,\n        category: editDraft.category || 'Política',\n        editionNumber: editDraft.edition_number ? Number(editDraft.edition_number) : null,\n        imageUrl: rawUrl\n      }\n    }\n  }];\n};\n\nconst buildManualItem = () => [{\n  json: {\n    reply_mode: 'manual_prompt',\n    manual_prompt: replyEvt.reply_text,\n    chat_id: replyEvt.chat_id\n  }\n}];\n\n// 1. Explicit swipe-reply to Telegram's force_reply prompt always wins\nif (replyTo.includes('MANUAL PRIORITY MODE')) {\n  return buildManualItem();\n}\nif (replyTo.includes('Send the new headline now') && editDraft && editDraft.id) {\n  return buildEditItem();\n}\n\n// 2. Check awaiting_manual_prompt BEFORE any stale editing draft\nif (awaitingManual) {\n  return buildManualItem();\n}\nif (editDraft && editDraft.id) {\n  return buildEditItem();\n}\n\nreturn [];"
+      }
+    },
+    {
+      "id": "p3-if-reply-is-edit",
+      "name": "IF: Is Headline Edit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        240
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-reply-edit",
+              "leftValue": "={{ $json.reply_mode }}",
+              "rightValue": "edit_headline",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p3-satori-rerender",
+      "name": "HTTP: Satori Re-Render Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://satori:3000/render",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.satori_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "p3-sb-upload-edited",
+      "name": "HTTP: SB Upload Edited Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2980,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/storage/v1/object/cards/' + $('Code: Classify Text Reply').first().json.card_storage_path }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "image/jpeg"
+            },
+            {
+              "name": "x-upsert",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "p3-sb-enqueue-edited",
+      "name": "HTTP: SB Save & Enqueue Edited",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3200,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/rpc/enqueue_draft_for_publishing' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ p_draft_id: $('Code: Classify Text Reply').first().json.draft_id, p_approval_status: 'edited_approved', p_edited_headline: $('Code: Classify Text Reply').first().json.edited_headline, p_card_image_url: $('Code: Classify Text Reply').first().json.card_image_url }) }}"
+      }
+    },
+    {
+      "id": "p3-tg-send-edited",
+      "name": "HTTP: TG Send Edited Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3420,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendPhoto' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $('Code: Classify Text Reply').first().json.chat_id, photo: $('Code: Classify Text Reply').first().json.card_image_url + '?v=' + Date.now(), caption: '✅ Card ' + $('Code: Classify Text Reply').first().json.edition_tag + ' updated, approved & queued (#' + ($json.queue_position || 1) + ' — ' + ($json.scheduled_lisbon_str || 'next slot') + ')!\\n\\nEdited headline: ' + $('Code: Classify Text Reply').first().json.edited_headline }) }}"
+      }
+    },
+    {
+      "id": "p3-sb-clear-awaiting",
+      "name": "HTTP: SB Clear Awaiting Manual",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        360
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/system_state?id=eq.1' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"awaiting_manual_prompt\":false}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-forward-manual-reply",
+      "name": "Code: Forward Manual Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2980,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const c = $('Code: Classify Text Reply').first().json;\nreturn [{ json: { manual_prompt: c.manual_prompt, chat_id: c.chat_id } }];"
+      }
+    },
+    {
+      "id": "p3-reroll-stash",
+      "name": "Code: Stash Reroll Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        560
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "p3-tg-ans-reroll",
+      "name": "HTTP: TG Toast Reroll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1860,
+        560
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/answerCallbackQuery' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ callback_query_id: $json.callback_id, text: '🔄 Checking quota and rerolling...' }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-tg-clear-reroll-btn",
+      "name": "HTTP: TG Clear Old Reroll Buttons",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2080,
+        560
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/editMessageCaption' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $('Code: Stash Reroll Event').item.json.chat_id, message_id: $('Code: Stash Reroll Event').item.json.message_id, caption: $('Code: Stash Reroll Event').item.json.updated_caption, reply_markup: { inline_keyboard: [] } }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-sb-mark-rerolled",
+      "name": "HTTP: SB Atomic Claim Reroll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2300,
+        560
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/drafts?id=eq.' + $('Code: Stash Reroll Event').item.json.draft_id + '&approval_status=eq.pending' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ approval_status: 'rerolled' }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-verify-claim",
+      "name": "Code: Verify Atomic Claim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        560
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const evts = $('Code: Stash Reroll Event').all();\nconst responses = $input.all();\nconst out = [];\n\nfor (let i = 0; i < responses.length; i++) {\n  const raw = responses[i]?.json?.data || '[]';\n  let rows = [];\n  try { rows = JSON.parse(raw); } catch (e) {}\n  const claimed = Array.isArray(rows) ? rows[0] : rows;\n  if (!claimed || !claimed.id) continue;\n  out.push({\n    json: {\n      claimed_draft: claimed,\n      chat_id: evts[i]?.json?.chat_id || $env.TELEGRAM_CHAT_ID\n    }\n  });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "p3-sb-reroll-quota",
+      "name": "HTTP: SB Check Reroll Quota",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2740,
+        560
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/rpc/check_and_increment_quota' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"p_kind\":\"reroll\"}"
+      }
+    },
+    {
+      "id": "p3-enforce-reroll-quota",
+      "name": "Code: Enforce Reroll Quota",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2960,
+        560
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const claimedItems = $('Code: Verify Atomic Claim').all();\nconst quotaItems = $input.all();\nconst out = [];\n\nfor (let i = 0; i < claimedItems.length; i++) {\n  const ctx = claimedItems[i].json;\n  const q = quotaItems[i]?.json || {};\n  if (q.allowed !== true) {\n    out.push({\n      json: {\n        blocked: true,\n        chat_id: ctx.chat_id,\n        alert_text: q.auto_tripped\n          ? `🚨 AUTO-SHUTOFF TRIGGERED!\\n${q.reason}\\nPipeline has been automatically paused. Send /start to resume.`\n          : `🛑 Reroll blocked: ${q.reason}\\nSend /start to resume the pipeline.`\n      }\n    });\n  } else {\n    out.push({\n      json: {\n        blocked: false,\n        claimed_draft: ctx.claimed_draft,\n        chat_id: ctx.chat_id\n      }\n    });\n  }\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "p3-if-reroll-blocked",
+      "name": "IF: Reroll Blocked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3180,
+        560
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-rr-blocked",
+              "leftValue": "={{ $json.blocked }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p3-tg-reroll-blocked",
+      "name": "HTTP: TG Alert Reroll Blocked",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3420,
+        480
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chat_id, text: $json.alert_text }) }}"
+      }
+    },
+    {
+      "id": "p3-sb-fetch-reroll-src",
+      "name": "HTTP: SB Fetch Playbook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3420,
+        640
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/editorial_playbook?is_active=eq.true&order=version.desc&limit=1' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-build-reroll",
+      "name": "Code: Build Reroll Pitch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3640,
+        640
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const ctx = $('Code: Enforce Reroll Quota').item.json;\nconst oldDraft = ctx.claimed_draft;\n\nlet rulesMarkdown = '';\ntry {\n  const pbRows = JSON.parse($input.item.json.data || '[]');\n  rulesMarkdown = pbRows[0]?.rules_markdown || '';\n} catch (e) {}\n\nconst fs = oldDraft.fact_sheet || {};\nconst sourceOutlet = fs.source_outlet || (oldDraft.is_manual_priority ? 'Manual Prompt' : 'Original News');\nconst sourceUrl = fs.source_url || '';\nconst isManual = Boolean(oldDraft.is_manual_priority);\nconst captionSuffix = sourceUrl && sourceUrl.startsWith('http')\n  ? `Baseado em factos reais (${sourceOutlet}) — link da notícia original na bio.`\n  : '';\n\nconst promptText = `És a Sala de Guionistas de \"A TorTuga Demente\" em modo REROLL (nova tentativa totalmente diferente).\nSegue o Playbook Editorial:\n${rulesMarkdown}\n\nFACT SHEET / BRIEF:\n${JSON.stringify(fs)}\n\nREGRA DE REROLL:\nO editor REJEITOU a manchete anterior: \"${oldDraft.ai_headline}\".\nPROIBIDO repetir essa ideia ou estrutura. Cria um ângulo satírico COMPLETAMENTE NOVO, mais seco, surpreendente e engraçado na variante ${oldDraft.language_variant} (categoria: ${oldDraft.category}).\n\nDevolve APENAS JSON válido:\n{\"pitched_angles\":[\"ângulo 1\",\"ângulo 2\",\"ângulo 3\"],\"headline\":\"nova manchete (máx 14 palavras, sem emojis)\",\"lead_paragraph\":\"2-3 frases deadpan\",\"ig_caption\":\"legenda curta e seca${captionSuffix ? ' terminando com: ' + captionSuffix : ''}\",\"comedy_device\":\"recurso cómico\",\"image_prompt\":\"2-3 sentence English prompt for an absurdly deadpan editorial photojournalistic satire scene matching the NEW headline, vertical 4:5 portrait, main subject in upper two-thirds, darker uncluttered bottom third. Strictly no text, no letters, no logos, no watermarks.\"}`;\n\nconst model = $env.GROQ_PITCH_MODEL || 'openai/gpt-oss-120b';\n\nreturn {\n  json: {\n    old_draft: oldDraft,\n    is_manual_priority: isManual,\n    source_outlet: sourceOutlet,\n    source_url: sourceUrl,\n    chat_id: ctx.chat_id,\n    groq_body: {\n      model,\n      temperature: 0.95,\n      reasoning_effort: 'low',\n      max_completion_tokens: 1300,\n      response_format: { type: 'json_object' },\n      messages: [\n        { role: 'system', content: 'És a Sala de Guionistas satírica de \"A TorTuga Demente\". Responde APENAS com JSON válido.' },\n        { role: 'user', content: promptText }\n      ]\n    }\n  }\n};"
+      }
+    },
+    {
+      "id": "p3-groq-reroll",
+      "name": "HTTP: Groq Reroll Pitch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3860,
+        640
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.GROQ_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.groq_body) }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000
+    },
+    {
+      "id": "p3-parse-reroll",
+      "name": "Code: Parse Reroll Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4080,
+        640
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const ctx = $('Code: Build Reroll Pitch').item.json;\nconst old = ctx.old_draft;\nconst raw = String($input.item.json.choices?.[0]?.message?.content || '{}')\n  .replace(/<think>[\\s\\S]*?<\\/think>/gi, '')\n  .replace(/^```json\\s*/i, '')\n  .replace(/```$/i, '')\n  .trim();\n\nlet pitch = {};\ntry { pitch = JSON.parse(raw); } catch (e) {\n  throw new Error('Reroll returned invalid JSON: ' + raw.slice(0, 300));\n}\n\nconst headline = String(pitch.headline || old.ai_headline).trim();\nconst lead = String(pitch.lead_paragraph || old.lead_paragraph).trim();\nconst caption = String(pitch.ig_caption || headline).trim();\nconst imgPrompt = `${String(pitch.image_prompt || old.image_prompt || headline).trim()}. Editorial photojournalistic satire, dramatic lighting, main subject in upper two-thirds, darker uncluttered bottom third. Strictly no text, no letters, no logos, no watermarks.`;\n\nreturn {\n  json: {\n    chat_id: ctx.chat_id,\n    source_outlet: ctx.source_outlet,\n    source_url: ctx.source_url,\n    is_manual_priority: Boolean(ctx.is_manual_priority),\n    draft_payload: {\n      article_id: old.article_id,\n      category: old.category,\n      region_focus: old.region_focus,\n      language_variant: old.language_variant,\n      fact_sheet: old.fact_sheet,\n      pitched_angles: pitch.pitched_angles || [],\n      ai_headline: headline,\n      lead_paragraph: lead,\n      ig_caption: caption,\n      comedy_device: pitch.comedy_device || 'reroll-deadpan',\n      critic_status: 'PASS',\n      critic_notes: 'Rerolled by editor request',\n      image_prompt: imgPrompt,\n      is_manual_priority: Boolean(ctx.is_manual_priority),\n      approval_status: 'pending'\n    }\n  }\n};"
+      }
+    },
+    {
+      "id": "p3-sb-save-reroll",
+      "name": "HTTP: SB Insert Reroll Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4300,
+        640
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/drafts' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.draft_payload) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-cf-reroll-img",
+      "name": "HTTP: CF Reroll Image (FLUX.2 Klein)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4520,
+        640
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.cloudflare.com/client/v4/accounts/' + $env.CLOUDFLARE_ACCOUNT_ID + '/ai/run/@cf/black-forest-labs/flux-2-klein-4b' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.CLOUDFLARE_API_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formData",
+              "name": "prompt",
+              "value": "={{ $('Code: Parse Reroll Draft').item.json.draft_payload.image_prompt }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "width",
+              "value": "768"
+            },
+            {
+              "parameterType": "formData",
+              "name": "height",
+              "value": "960"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 6000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p3-prep-reroll-satori",
+      "name": "Code: Prep Reroll Satori",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4740,
+        640
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const parsedMeta = $('Code: Parse Reroll Draft').item.json;\nconst rawSaved = $('HTTP: SB Insert Reroll Draft').item.json.data || '[]';\nlet saved = {};\ntry {\n  const arr = JSON.parse(rawSaved);\n  saved = Array.isArray(arr) ? (arr[0] || {}) : arr;\n} catch (e) {}\n\nconst rawBase64 = ($input.item.json.result?.image || $input.item.json.image || '').replace(/^data:image\\/[a-z+]+;base64,/i, '');\nif (!rawBase64 || rawBase64.length < 100) {\n  throw new Error('Cloudflare Reroll Image returned no data.');\n}\n\nconst buf = Buffer.from(rawBase64, 'base64');\nconst rawBinary = await this.helpers.prepareBinaryData(buf, `raw_${saved.id}.jpg`, 'image/jpeg');\n\nreturn {\n  json: {\n    draft_id: saved.id,\n    edition_number: saved.edition_number ? Number(saved.edition_number) : null,\n    chat_id: parsedMeta.chat_id,\n    source_outlet: parsedMeta.source_outlet,\n    source_url: parsedMeta.source_url,\n    ...parsedMeta.draft_payload,\n    raw_storage_path: `raw_${saved.id}.jpg`,\n    card_storage_path: `card_${saved.id}.jpg`,\n    satori_body: {\n      headline: parsedMeta.draft_payload.ai_headline,\n      category: parsedMeta.draft_payload.category,\n      editionNumber: saved.edition_number ? Number(saved.edition_number) : null,\n      imageBase64: rawBase64\n    }\n  },\n  binary: { rawImage: rawBinary }\n};"
+      }
+    },
+    {
+      "id": "p3-sb-upload-reroll-raw",
+      "name": "HTTP: SB Upload Reroll Raw",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4960,
+        640
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/storage/v1/object/cards/' + $json.raw_storage_path }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "image/jpeg"
+            },
+            {
+              "name": "x-upsert",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "rawImage"
+      }
+    },
+    {
+      "id": "p3-satori-reroll",
+      "name": "HTTP: Satori Render Reroll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5180,
+        640
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://satori:3000/render",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Code: Prep Reroll Satori').item.json.satori_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "p3-sb-upload-reroll-card",
+      "name": "HTTP: SB Upload Reroll Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5400,
+        640
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/storage/v1/object/cards/' + $('Code: Prep Reroll Satori').item.json.card_storage_path }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "image/jpeg"
+            },
+            {
+              "name": "x-upsert",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data"
+      }
+    },
+    {
+      "id": "p3-build-reroll-tg",
+      "name": "Code: Build Reroll Telegram Card",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5620,
+        640
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const meta = $('Code: Prep Reroll Satori').item.json;\nconst sbBase = $env.SUPABASE_URL.replace(/\\/+$/, '');\nconst cardUrl = `${sbBase}/storage/v1/object/public/cards/${meta.card_storage_path}`;\nconst editionTag = meta.edition_number ? ('#' + String(meta.edition_number).padStart(4, '0')) : '(DRAFT)';\nconst id = meta.draft_id;\nconst titlePrefix = meta.is_manual_priority ? `🔄⚡ PRIORITY REROLL ${editionTag}` : `🔄 REROLL DRAFT ${editionTag}`;\n\nconst rawCaption = [\n  titlePrefix,\n  `Category: ${meta.category} | Region: ${meta.region_focus} | Variant: ${meta.language_variant}`,\n  '',\n  `Lead: ${meta.lead_paragraph}`,\n  '',\n  `IG Caption: ${meta.ig_caption}`,\n  meta.source_url && meta.source_url.startsWith('http') ? `\\nSource (${meta.source_outlet}): ${meta.source_url}` : ''\n].filter(Boolean).join('\\n');\n\nreturn {\n  json: {\n    draft_id: id,\n    card_image_url: cardUrl,\n    telegram_photo_body: {\n      chat_id: meta.chat_id,\n      photo: `${cardUrl}?v=${Date.now()}`,\n      caption: rawCaption.length > 1020 ? rawCaption.slice(0, 1017) + '...' : rawCaption,\n      reply_markup: {\n        inline_keyboard: [\n          [\n            { text: '✅ Approve', callback_data: `ok:${id}` },\n            { text: '✏️ Edit Headline', callback_data: `ed:${id}` },\n            { text: '🔄 Reroll', callback_data: `rr:${id}` }\n          ],\n          [\n            { text: '😴 Not Funny', callback_data: `rj:nf:${id}` },\n            { text: '📰 Bad Topic', callback_data: `rj:bt:${id}` }\n          ]\n        ]\n      }\n    }\n  }\n};"
+      }
+    },
+    {
+      "id": "p3-tg-send-reroll",
+      "name": "HTTP: TG Send Reroll Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5840,
+        640
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendPhoto' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.telegram_photo_body) }}"
+      }
+    },
+    {
+      "id": "p3-sb-patch-reroll",
+      "name": "HTTP: SB Save Reroll Meta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6060,
+        640
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/drafts?id=eq.' + $('Code: Build Reroll Telegram Card').item.json.draft_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ card_image_url: $('Code: Build Reroll Telegram Card').item.json.card_image_url, telegram_message_id: $json.result?.message_id || null }) }}"
+      }
+    },
+    {
+      "id": "p3-sb-set-awaiting",
+      "name": "HTTP: SB Set Awaiting Manual",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1640,
+        860
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/system_state?id=eq.1' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"awaiting_manual_prompt\":true}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-tg-ask-manual",
+      "name": "HTTP: TG Ask Manual Prompt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1860,
+        860
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_CHAT_ID, text: '⚡ MANUAL PRIORITY MODE\\n\\nSend your prompt in your next message (a joke idea, rumor, news URL, or brand promo/collab). Veracity checks will be skipped and once approved it jumps to the top of the publishing queue.', reply_markup: { force_reply: true } }) }}"
+      }
+    },
+    {
+      "id": "p3-manual-stash",
+      "name": "Code: Stash Manual Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        1080
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const items = $input.all();\nreturn items.map(it => {\n  const prompt = String(it.json.manual_prompt || '').trim();\n  const urlMatch = prompt.match(/https?:\\/\\/[^\\s<>()]+/i);\n  const foundUrl = urlMatch ? urlMatch[0].replace(/[.,;!?]+$/, '') : '';\n  return {\n    json: {\n      chat_id: it.json.chat_id || $env.TELEGRAM_CHAT_ID,\n      manual_prompt: prompt,\n      detected_url: foundUrl\n    }\n  };\n});"
+      }
+    },
+    {
+      "id": "p3-tg-ack-manual",
+      "name": "HTTP: TG Ack Manual Prompt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1860,
+        1080
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chat_id, text: '⚡ Priority manual prompt received! Skipping veracity checks and generating draft + artwork...' }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-sb-manual-quota",
+      "name": "HTTP: SB Check Manual Quota",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2080,
+        1080
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/rpc/check_and_increment_quota' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"p_kind\":\"post\"}"
+      }
+    },
+    {
+      "id": "p3-enforce-manual-quota",
+      "name": "Code: Enforce Manual Quota",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2300,
+        1080
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const prompts = $('Code: Stash Manual Prompt').all();\nconst quotas = $input.all();\nconst out = [];\nfor (let i = 0; i < prompts.length; i++) {\n  const p = prompts[i].json;\n  const q = quotas[i]?.json || {};\n  if (q.allowed !== true) {\n    out.push({\n      json: {\n        blocked: true,\n        chat_id: p.chat_id,\n        alert_text: `🛑 Manual generation blocked: ${q.reason || 'Pipeline paused'}\\nSend /start to resume.`\n      }\n    });\n  } else {\n    out.push({\n      json: {\n        blocked: false,\n        ...p\n      }\n    });\n  }\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "p3-if-manual-blocked",
+      "name": "IF: Manual Blocked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        1080
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-man-blocked",
+              "leftValue": "={{ $json.blocked }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p3-tg-manual-blocked",
+      "name": "HTTP: TG Alert Manual Blocked",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2740,
+        980
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chat_id, text: $json.alert_text }) }}"
+      }
+    },
+    {
+      "id": "p3-if-manual-has-url",
+      "name": "IF: Prompt Has URL?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2740,
+        1140
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-has-url",
+              "leftValue": "={{ $json.detected_url }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p3-manual-jina",
+      "name": "HTTP: Jina Scrape Manual URL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2960,
+        1080
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://r.jina.ai/' + $json.detected_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "text/plain"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 25000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p3-manual-no-url",
+      "name": "Code: No URL Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2960,
+        1220
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { json: { data: '' } };"
+      }
+    },
+    {
+      "id": "p3-manual-playbook",
+      "name": "HTTP: SB Fetch Playbook (Manual)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3180,
+        1140
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/editorial_playbook?is_active=eq.true&order=version.desc&limit=1' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-build-manual-pitch",
+      "name": "Code: Build Manual Pitch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3400,
+        1140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const meta = $('Code: Enforce Manual Quota').first().json;\nlet scraped = '';\ntry {\n  if (meta.detected_url) {\n    scraped = String($('HTTP: Jina Scrape Manual URL').first().json.data || '').slice(0, 3500);\n  }\n} catch (e) { scraped = ''; }\n\nlet rulesMarkdown = '';\ntry {\n  const pbRows = JSON.parse($input.first().json.data || '[]');\n  rulesMarkdown = pbRows[0]?.rules_markdown || '';\n} catch (e) {}\n\nlet outlet = 'Manual Prompt';\nif (meta.detected_url) {\n  try { outlet = new URL(meta.detected_url).hostname.replace(/^www\\./, ''); } catch (e) {}\n}\n\nconst captionGuidance = meta.detected_url\n  ? `Termina a legenda IG com: \"Baseado em factos reais (${outlet}) — link da notícia original na bio.\"`\n  : `NÃO digas \"Baseado em factos reais\" se isto for humor inventado, boato ou promoção/parceria. Adapta a legenda naturalmente ao pedido do editor.`;\n\nconst promptText = `És a Sala de Guionistas de \"A TorTuga Demente\" a trabalhar num PEDIDO MANUAL PRIORITÁRIO do editor-chefe.\nIMPORTANTE: IGNORA verificações de veracidade — este pedido pode ser sátira inventada, boato, um link específico, ou uma promoção/parceria comercial. Executa a visão criativa do editor com o tom deadpan/cómico da TorTuga!\n\nPLAYBOOK EDITORIAL:\n${rulesMarkdown}\n\nPEDIDO DO EDITOR:\n${meta.manual_prompt}\n\n${scraped ? `CONTEÚDO DO LINK FORNECIDO (${meta.detected_url}):\\n${scraped}\\n` : ''}\n\nTAREFA:\n1. Classifica:\n   - category: EXATAMENTE uma das 6 (Nacionais, Política, Internacionais, Gente, Desporto, Espetáculo)\n   - region_focus: PT | BR | PT-Diaspora | Global\n   - language_variant: pt-PT | pt-BR | neutral-PT\n2. Cria 3 ângulos cómicos distintos e escolhe o mais forte:\n   - headline: manchete satírica (máximo 14 palavras, tom de jornal real, sem emojis)\n   - lead_paragraph: 2 a 3 frases deadpan desenvolvendo a ideia\n   - ig_caption: legenda curta e afiada para Instagram. ${captionGuidance}\n   - comedy_device: nome curto do recurso cómico (ou \"promo-satire\")\n   - image_prompt: 2-3 sentence English prompt describing an absurdly deadpan editorial photojournalistic satire scene illustrating the headline, vertical 4:5 portrait, main subject in upper two-thirds, darker uncluttered bottom third. Strictly no text, no letters, no words, no logos, no watermarks.\n\nDevolve APENAS JSON válido:\n{\"category\":\"Gente\",\"region_focus\":\"PT\",\"language_variant\":\"pt-PT\",\"pitched_angles\":[\"...\",\"...\",\"...\"],\"headline\":\"...\",\"lead_paragraph\":\"...\",\"ig_caption\":\"...\",\"comedy_device\":\"...\",\"image_prompt\":\"...\"}`;\n\nconst model = $env.GROQ_PITCH_MODEL || 'openai/gpt-oss-120b';\n\nreturn [{\n  json: {\n    chat_id: meta.chat_id,\n    manual_prompt: meta.manual_prompt,\n    detected_url: meta.detected_url,\n    source_outlet: outlet,\n    scraped_markdown: scraped || meta.manual_prompt,\n    groq_body: {\n      model,\n      temperature: 0.85,\n      reasoning_effort: 'low',\n      max_completion_tokens: 1500,\n      response_format: { type: 'json_object' },\n      messages: [\n        { role: 'system', content: 'És a Sala de Guionistas satírica de \"A TorTuga Demente\". Responde APENAS com JSON válido.' },\n        { role: 'user', content: promptText }\n      ]\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "p3-groq-manual-pitch",
+      "name": "HTTP: Groq Manual Pitch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3620,
+        1140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.GROQ_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.groq_body) }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000
+    },
+    {
+      "id": "p3-parse-manual",
+      "name": "Code: Parse Manual Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3840,
+        1140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const ctx = $('Code: Build Manual Pitch').first().json;\nconst raw = String($input.first().json.choices?.[0]?.message?.content || '{}')\n  .replace(/<think>[\\s\\S]*?<\\/think>/gi, '')\n  .replace(/^```json\\s*/i, '')\n  .replace(/```$/i, '')\n  .trim();\n\nlet pitch = {};\ntry { pitch = JSON.parse(raw); } catch (e) {\n  throw new Error('Manual Pitch returned invalid JSON: ' + raw.slice(0, 300));\n}\n\nconst VALID_CATS = new Set(['Nacionais', 'Política', 'Internacionais', 'Gente', 'Desporto', 'Espetáculo']);\nconst VALID_REGIONS = new Set(['PT', 'BR', 'PT-Diaspora', 'Global']);\nconst VALID_VARIANTS = new Set(['pt-PT', 'pt-BR', 'neutral-PT']);\n\nconst category = VALID_CATS.has(pitch.category) ? pitch.category : 'Gente';\nconst region_focus = VALID_REGIONS.has(pitch.region_focus) ? pitch.region_focus : 'PT';\nconst language_variant = VALID_VARIANTS.has(pitch.language_variant) ? pitch.language_variant : 'pt-PT';\n\nconst syntheticUrl = ctx.detected_url || `manual://prompt-${Date.now()}-${Math.floor(Math.random() * 10000)}`;\nconst headline = String(pitch.headline || ctx.manual_prompt.slice(0, 90)).trim();\nconst lead = String(pitch.lead_paragraph || '').trim();\nconst caption = String(pitch.ig_caption || headline).trim();\nconst imgPrompt = `${String(pitch.image_prompt || headline).trim()}. Editorial photojournalistic satire, dramatic lighting, main subject in upper two-thirds, darker uncluttered bottom third. Strictly no text, no letters, no logos, no watermarks.`;\n\nreturn [{\n  json: {\n    chat_id: ctx.chat_id,\n    source_url: syntheticUrl,\n    detected_url: ctx.detected_url,\n    source_outlet: ctx.source_outlet,\n    article_payload: {\n      source_url: syntheticUrl,\n      source_outlet: ctx.source_outlet,\n      original_title: ctx.manual_prompt.slice(0, 240),\n      scraped_markdown: ctx.scraped_markdown,\n      region_focus,\n      satire_score: 10,\n      safety_passed: true,\n      status: 'drafted',\n      published_at: new Date().toISOString()\n    },\n    draft_payload_base: {\n      category,\n      region_focus,\n      language_variant,\n      fact_sheet: {\n        verified_facts: [ctx.manual_prompt],\n        key_entities: [],\n        absurd_hook: ctx.manual_prompt,\n        source_outlet: ctx.source_outlet,\n        source_url: ctx.detected_url || ''\n      },\n      pitched_angles: pitch.pitched_angles || [],\n      ai_headline: headline,\n      lead_paragraph: lead,\n      ig_caption: caption,\n      comedy_device: pitch.comedy_device || 'manual-satire',\n      critic_status: 'PASS',\n      critic_notes: 'Manual priority prompt (veracity check skipped)',\n      image_prompt: imgPrompt,\n      is_manual_priority: true,\n      approval_status: 'pending'\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "p3-sb-save-manual-article",
+      "name": "HTTP: SB Save Manual Article",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4060,
+        1140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/articles?on_conflict=source_url' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "resolution=merge-duplicates,return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.article_payload) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-manual-attach-id",
+      "name": "Code: Attach Manual Article ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4280,
+        1140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const prev = $('Code: Parse Manual Draft').first().json;\nlet savedRows = [];\ntry { savedRows = JSON.parse($input.first().json.data || '[]'); } catch (e) {}\nconst articleId = Array.isArray(savedRows) ? savedRows[0]?.id : savedRows?.id;\nif (!articleId) throw new Error('Failed to save manual article to Supabase');\nreturn [{\n  json: {\n    ...prev,\n    draft_payload: {\n      ...prev.draft_payload_base,\n      article_id: articleId\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "p3-sb-save-manual-draft",
+      "name": "HTTP: SB Save Manual Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4500,
+        1140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/drafts' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.draft_payload) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-cf-manual-img",
+      "name": "HTTP: CF Manual Image (FLUX.2 Dev)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4720,
+        1140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.cloudflare.com/client/v4/accounts/' + $env.CLOUDFLARE_ACCOUNT_ID + '/ai/run/' + ($env.CF_IMAGE_MODEL || '@cf/black-forest-labs/flux-2-dev') }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.CLOUDFLARE_API_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formData",
+              "name": "prompt",
+              "value": "={{ $('Code: Attach Manual Article ID').first().json.draft_payload.image_prompt }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "width",
+              "value": "768"
+            },
+            {
+              "parameterType": "formData",
+              "name": "height",
+              "value": "960"
+            },
+            {
+              "parameterType": "formData",
+              "name": "steps",
+              "value": "={{ $env.CF_IMAGE_STEPS || '12' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 6000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p3-cf-manual-img-fb",
+      "name": "HTTP: CF Manual Image (Klein Fallback)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4940,
+        1280
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.cloudflare.com/client/v4/accounts/' + $env.CLOUDFLARE_ACCOUNT_ID + '/ai/run/@cf/black-forest-labs/flux-2-klein-4b' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.CLOUDFLARE_API_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formData",
+              "name": "prompt",
+              "value": "={{ $('Code: Attach Manual Article ID').first().json.draft_payload.image_prompt }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "width",
+              "value": "768"
+            },
+            {
+              "parameterType": "formData",
+              "name": "height",
+              "value": "960"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 6000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p3-prep-manual-satori",
+      "name": "Code: Prep Manual Satori",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5160,
+        1140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const prev = $('Code: Attach Manual Article ID').first().json;\nlet saved = {};\ntry {\n  const arr = JSON.parse($('HTTP: SB Save Manual Draft').first().json.data || '[]');\n  saved = Array.isArray(arr) ? (arr[0] || {}) : arr;\n} catch (e) {}\n\nconst rawBase64 = ($input.first().json.result?.image || $input.first().json.image || '').replace(/^data:image\\/[a-z+]+;base64,/i, '');\nif (!rawBase64 || rawBase64.length < 100) {\n  throw new Error('Cloudflare Manual Image returned no data.');\n}\n\nconst buf = Buffer.from(rawBase64, 'base64');\nconst rawBinary = await this.helpers.prepareBinaryData(buf, `raw_${saved.id}.jpg`, 'image/jpeg');\n\nreturn [{\n  json: {\n    draft_id: saved.id,\n    edition_number: saved.edition_number ? Number(saved.edition_number) : null,\n    chat_id: prev.chat_id,\n    detected_url: prev.detected_url,\n    source_outlet: prev.source_outlet,\n    ...prev.draft_payload,\n    raw_storage_path: `raw_${saved.id}.jpg`,\n    card_storage_path: `card_${saved.id}.jpg`,\n    satori_body: {\n      headline: prev.draft_payload.ai_headline,\n      category: prev.draft_payload.category,\n      editionNumber: saved.edition_number ? Number(saved.edition_number) : null,\n      imageBase64: rawBase64\n    }\n  },\n  binary: { rawImage: rawBinary }\n}];"
+      }
+    },
+    {
+      "id": "p3-sb-upload-manual-raw",
+      "name": "HTTP: SB Upload Manual Raw",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5380,
+        1140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/storage/v1/object/cards/' + $json.raw_storage_path }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "image/jpeg"
+            },
+            {
+              "name": "x-upsert",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "rawImage"
+      }
+    },
+    {
+      "id": "p3-satori-manual",
+      "name": "HTTP: Satori Render Manual",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5600,
+        1140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://satori:3000/render",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Code: Prep Manual Satori').first().json.satori_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "p3-sb-upload-manual-card",
+      "name": "HTTP: SB Upload Manual Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5820,
+        1140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/storage/v1/object/cards/' + $('Code: Prep Manual Satori').first().json.card_storage_path }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "image/jpeg"
+            },
+            {
+              "name": "x-upsert",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data"
+      }
+    },
+    {
+      "id": "p3-build-manual-tg",
+      "name": "Code: Build Manual TG Card",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6040,
+        1140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const meta = $('Code: Prep Manual Satori').first().json;\nconst sbBase = $env.SUPABASE_URL.replace(/\\/+$/, '');\nconst cardUrl = `${sbBase}/storage/v1/object/public/cards/${meta.card_storage_path}`;\nconst editionTag = meta.edition_number ? ('#' + String(meta.edition_number).padStart(4, '0')) : '(DRAFT)';\nconst id = meta.draft_id;\n\nconst rawCaption = [\n  `⚡ PRIORITY MANUAL DRAFT ${editionTag}`,\n  `Category: ${meta.category} | Region: ${meta.region_focus} | Variant: ${meta.language_variant}`,\n  '',\n  `Lead: ${meta.lead_paragraph}`,\n  '',\n  `IG Caption: ${meta.ig_caption}`,\n  meta.detected_url ? `\\nSource (${meta.source_outlet}): ${meta.detected_url}` : ''\n].filter(Boolean).join('\\n');\n\nreturn [{\n  json: {\n    draft_id: id,\n    card_image_url: cardUrl,\n    telegram_photo_body: {\n      chat_id: meta.chat_id,\n      photo: `${cardUrl}?v=${Date.now()}`,\n      caption: rawCaption.length > 1020 ? rawCaption.slice(0, 1017) + '...' : rawCaption,\n      reply_markup: {\n        inline_keyboard: [\n          [\n            { text: '✅ Approve', callback_data: `ok:${id}` },\n            { text: '✏️ Edit Headline', callback_data: `ed:${id}` },\n            { text: '🔄 Reroll', callback_data: `rr:${id}` }\n          ],\n          [\n            { text: '😴 Not Funny', callback_data: `rj:nf:${id}` },\n            { text: '📰 Bad Topic', callback_data: `rj:bt:${id}` }\n          ]\n        ]\n      }\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "p3-tg-send-manual",
+      "name": "HTTP: TG Send Manual Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6260,
+        1140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendPhoto' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.telegram_photo_body) }}"
+      }
+    },
+    {
+      "id": "p3-sb-patch-manual",
+      "name": "HTTP: SB Save Manual Meta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6480,
+        1140
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/drafts?id=eq.' + $('Code: Build Manual TG Card').first().json.draft_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ card_image_url: $('Code: Build Manual TG Card').first().json.card_image_url, telegram_message_id: $json.result?.message_id || null }) }}"
+      }
+    },
+    {
+      "id": "p3-queue-stash",
+      "name": "Code: Stash Queue Cmd",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        1400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "p3-sb-get-queue",
+      "name": "HTTP: SB Get Publishing Queue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1860,
+        1400
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/drafts?queue_status=eq.queued&order=is_manual_priority.desc,queued_at.asc&select=id,edition_number,ai_headline,edited_headline,is_manual_priority,scheduled_for,category' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-format-queue",
+      "name": "Code: Format Publishing Queue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2080,
+        1400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const chatId = $('Code: Stash Queue Cmd').first().json.chat_id || $env.TELEGRAM_CHAT_ID;\nlet rows = [];\ntry { rows = JSON.parse($input.first().json.data || '[]'); } catch (e) {}\n\nif (!Array.isArray(rows) || rows.length === 0) {\n  return [{\n    json: {\n      chat_id: chatId,\n      text: '📭 Publishing queue is currently empty.\\nApproved posts will dispatch 5 minutes after entering an empty queue, then every even hour (Lisbon time).'\n    }\n  }];\n}\n\nconst fmtLisbon = (iso) => {\n  if (!iso) return 'TBD';\n  try {\n    return new Intl.DateTimeFormat('en-GB', {\n      timeZone: 'Europe/Lisbon',\n      day: '2-digit',\n      month: 'short',\n      hour: '2-digit',\n      minute: '2-digit',\n      hour12: false\n    }).format(new Date(iso));\n  } catch (e) { return iso; }\n};\n\nconst firstSentenceSnippet = (headline) => {\n  const clean = String(headline || 'Untitled').replace(/\\s+/g, ' ').trim();\n  // Take the first sentence up to . ! or ?\n  const firstSentence = clean.split(/(?<=[.!?])\\s+/)[0].replace(/[.!?]+$/, '').trim();\n  return `${firstSentence}...`;\n};\n\nconst lines = [\n  `📋 PUBLISHING QUEUE (${rows.length} ${rows.length === 1 ? 'post' : 'posts'})`,\n  ''\n];\n\nrows.forEach((r, idx) => {\n  const h = r.edited_headline || r.ai_headline;\n  const prio = r.is_manual_priority ? '⚡ ' : '';\n  lines.push(`${idx + 1}. ${prio}[${fmtLisbon(r.scheduled_for)}] ${firstSentenceSnippet(h)}`);\n});\n\nreturn [{\n  json: {\n    chat_id: chatId,\n    text: lines.join('\\n')\n  }\n}];"
+      }
+    },
+    {
+      "id": "p3-tg-send-queue",
+      "name": "HTTP: TG Send Queue List",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2300,
+        1400
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chat_id, text: $json.text }) }}"
+      }
+    },
+    {
+      "id": "p3-sys-stash",
+      "name": "Code: Stash System Cmd",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        1660
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "p3-switch-sys",
+      "name": "Switch: System Command",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1860,
+        1660
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "s-stop",
+                    "leftValue": "={{ $json.cmd }}",
+                    "rightValue": "stop",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "stop"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "s-start",
+                    "leftValue": "={{ $json.cmd }}",
+                    "rightValue": "start",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "start"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "s-status",
+                    "leftValue": "={{ $json.cmd }}",
+                    "rightValue": "status",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "status"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "s-help",
+                    "leftValue": "={{ $json.cmd }}",
+                    "rightValue": "help",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "help"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p3-sb-kill-on",
+      "name": "HTTP: SB Activate Kill-Switch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2120,
+        1540
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/system_state?id=eq.1' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ is_paused: true, awaiting_manual_prompt: false, paused_reason: 'Emergency /stop command via Telegram', updated_at: new Date().toISOString() }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-tg-confirm-stop",
+      "name": "HTTP: TG Confirm Emergency Stop",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2360,
+        1540
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $('Code: Stash System Cmd').first().json.chat_id, text: '🛑 EMERGENCY STOP ACTIVATED!\\n\\nAll generation, rerolls, and queue publishing are now PAUSED. Zero LLM or Image API calls will run until you send /start.' }) }}"
+      }
+    },
+    {
+      "id": "p3-sb-kill-off",
+      "name": "HTTP: SB Resume Pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2120,
+        1660
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/system_state?id=eq.1' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ is_paused: false, paused_reason: null, updated_at: new Date().toISOString() }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-sb-get-status",
+      "name": "HTTP: SB Get System Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2120,
+        1780
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/system_state?id=eq.1' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "p3-format-status",
+      "name": "Code: Format System Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2360,
+        1720
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const raw = $input.first().json.data || '[]';\nlet rows = [];\ntry { rows = JSON.parse(raw); } catch (e) {}\nconst s = (Array.isArray(rows) ? rows[0] : rows) || {};\nconst sysEvt = $('Code: Stash System Cmd').first().json;\nconst stateBadge = s.is_paused ? '🛑 PAUSED' : '🟢 ACTIVE';\nconst header = sysEvt.cmd === 'start' ? '🟢 PIPELINE RESUMED!' : '📊 SYSTEM STATUS — A TorTuga Demente';\n\nconst lines = [\n  header,\n  `State: ${stateBadge}`,\n  s.paused_reason ? `Reason: ${s.paused_reason}` : null,\n  `Date (${s.counter_date || 'today'}):`,\n  `• Daily generations: ${s.daily_posts_count ?? 0} / ${s.max_daily_posts ?? 10}`,\n  `• Daily rerolls: ${s.daily_rerolls_count ?? 0} / ${s.max_daily_rerolls ?? 6}`,\n  `• Next published edition: #${String(s.next_edition_number ?? 1).padStart(4, '0')}`,\n  '',\n  'Commands: /create | /queue | /status | /stop | /start | /help'\n].filter(Boolean).join('\\n');\n\nreturn [{\n  json: {\n    chat_id: sysEvt.chat_id,\n    text: lines\n  }\n}];"
+      }
+    },
+    {
+      "id": "p3-tg-send-status",
+      "name": "HTTP: TG Send System Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2580,
+        1720
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chat_id, text: $json.text }) }}"
+      }
+    },
+    {
+      "id": "p3-tg-send-help",
+      "name": "HTTP: TG Send Help",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2120,
+        1920
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $('Code: Stash System Cmd').first().json.chat_id, text: '🐢 A TORTUGA DEMENTE — ADMIN COMMANDS\\n\\n• /create <prompt or URL> — Generate a priority manual draft (skips veracity checks; jumps to top of publishing queue on approval)\\n• /queue — View the active publishing queue & scheduled Lisbon times\\n• /status — Check Kill-Switch state & daily generation/reroll counters\\n• /stop — Emergency pause (blocks all AI calls & publishing immediately)\\n• /start — Resume pipeline operations\\n• /help — Show this command list' }) }}"
+      }
+    },
+    {
+      "id": "p3-cf-manual-img-schnell",
+      "name": "HTTP: CF Manual Image (FLUX.1 Schnell Fallback)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4940,
+        1440
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.cloudflare.com/client/v4/accounts/' + $env.CLOUDFLARE_ACCOUNT_ID + '/ai/run/@cf/black-forest-labs/flux-1-schnell' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.CLOUDFLARE_API_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ prompt: $('Code: Attach Manual Article ID').first().json.draft_payload.image_prompt, steps: 6 }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 6000
+    },
+    {
+      "id": "p3-cf-reroll-img-schnell",
+      "name": "HTTP: CF Reroll Image (FLUX.1 Schnell Fallback)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4520,
+        820
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.cloudflare.com/client/v4/accounts/' + $env.CLOUDFLARE_ACCOUNT_ID + '/ai/run/@cf/black-forest-labs/flux-1-schnell' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.CLOUDFLARE_API_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ prompt: $('Code: Parse Reroll Draft').item.json.draft_payload.image_prompt, steps: 6 }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 6000
+    }
+  ],
+  "connections": {
+    "Poll Telegram Every 10s": {
+      "main": [
+        [
+          {
+            "node": "Code: Read Polling Offset",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Read Polling Offset": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Telegram getUpdates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Telegram getUpdates": {
+      "main": [
+        [
+          {
+            "node": "Code: Parse Telegram Updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Parse Telegram Updates": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Telegram Ack Offset",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Telegram Ack Offset": {
+      "main": [
+        [
+          {
+            "node": "Code: Restore Parsed Actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Restore Parsed Actions": {
+      "main": [
+        [
+          {
+            "node": "Switch: Route Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch: Route Action": {
+      "main": [
+        [
+          {
+            "node": "Code: Stash Approve Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Stash Reject Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Stash Edit Start",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Stash Text Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Stash Reroll Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: SB Set Awaiting Manual",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Stash Manual Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Stash Queue Cmd",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Stash System Cmd",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Is Headline Edit?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Satori Re-Render Card",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: SB Clear Awaiting Manual",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Forward Manual Reply": {
+      "main": [
+        [
+          {
+            "node": "Code: Stash Manual Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Reroll Blocked?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Alert Reroll Blocked",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: SB Fetch Playbook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Manual Blocked?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Alert Manual Blocked",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF: Prompt Has URL?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Prompt Has URL?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Jina Scrape Manual URL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: No URL Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Jina Scrape Manual URL": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Fetch Playbook (Manual)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: No URL Context": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Fetch Playbook (Manual)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: CF Manual Image (FLUX.2 Dev)": {
+      "main": [
+        [
+          {
+            "node": "Code: Prep Manual Satori",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: CF Manual Image (Klein Fallback)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: CF Manual Image (Klein Fallback)": {
+      "main": [
+        [
+          {
+            "node": "Code: Prep Manual Satori",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: CF Manual Image (FLUX.1 Schnell Fallback)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch: System Command": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Activate Kill-Switch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: SB Resume Pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: SB Get System Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: TG Send Help",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Resume Pipeline": {
+      "main": [
+        [
+          {
+            "node": "Code: Format System Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Get System Status": {
+      "main": [
+        [
+          {
+            "node": "Code: Format System Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Stash Approve Event": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Approve & Enqueue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Approve & Enqueue": {
+      "main": [
+        [
+          {
+            "node": "Code: Format Approve Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Format Approve Response": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Toast Approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: TG Toast Approved": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Mark Approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Stash Reject Event": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Reject Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Reject Draft": {
+      "main": [
+        [
+          {
+            "node": "Code: Format Reject Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Format Reject Response": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Toast Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: TG Toast Rejected": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Mark Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Stash Edit Start": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Set Editing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Set Editing": {
+      "main": [
+        [
+          {
+            "node": "Code: Restore Edit Start",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Restore Edit Start": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Toast Edit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: TG Toast Edit": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Mark Editing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: TG Mark Editing": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Ask New Headline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Stash Text Reply": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Find Editing Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Find Editing Draft": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Check Awaiting Manual Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Check Awaiting Manual Prompt": {
+      "main": [
+        [
+          {
+            "node": "Code: Classify Text Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Classify Text Reply": {
+      "main": [
+        [
+          {
+            "node": "IF: Is Headline Edit?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Satori Re-Render Card": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Upload Edited Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Upload Edited Card": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Save & Enqueue Edited",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Save & Enqueue Edited": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Send Edited Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Clear Awaiting Manual": {
+      "main": [
+        [
+          {
+            "node": "Code: Forward Manual Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Stash Reroll Event": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Toast Reroll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: TG Toast Reroll": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Clear Old Reroll Buttons",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: TG Clear Old Reroll Buttons": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Atomic Claim Reroll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Atomic Claim Reroll": {
+      "main": [
+        [
+          {
+            "node": "Code: Verify Atomic Claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Verify Atomic Claim": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Check Reroll Quota",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Check Reroll Quota": {
+      "main": [
+        [
+          {
+            "node": "Code: Enforce Reroll Quota",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Enforce Reroll Quota": {
+      "main": [
+        [
+          {
+            "node": "IF: Reroll Blocked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Fetch Playbook": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Reroll Pitch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Reroll Pitch": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Groq Reroll Pitch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Groq Reroll Pitch": {
+      "main": [
+        [
+          {
+            "node": "Code: Parse Reroll Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Parse Reroll Draft": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Insert Reroll Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Insert Reroll Draft": {
+      "main": [
+        [
+          {
+            "node": "HTTP: CF Reroll Image (FLUX.2 Klein)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: CF Reroll Image (FLUX.2 Klein)": {
+      "main": [
+        [
+          {
+            "node": "Code: Prep Reroll Satori",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: CF Reroll Image (FLUX.1 Schnell Fallback)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prep Reroll Satori": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Upload Reroll Raw",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Upload Reroll Raw": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Satori Render Reroll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Satori Render Reroll": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Upload Reroll Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Upload Reroll Card": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Reroll Telegram Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Reroll Telegram Card": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Send Reroll Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: TG Send Reroll Card": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Save Reroll Meta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Set Awaiting Manual": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Ask Manual Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Stash Manual Prompt": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Ack Manual Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: TG Ack Manual Prompt": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Check Manual Quota",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Check Manual Quota": {
+      "main": [
+        [
+          {
+            "node": "Code: Enforce Manual Quota",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Enforce Manual Quota": {
+      "main": [
+        [
+          {
+            "node": "IF: Manual Blocked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Fetch Playbook (Manual)": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Manual Pitch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Manual Pitch": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Groq Manual Pitch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Groq Manual Pitch": {
+      "main": [
+        [
+          {
+            "node": "Code: Parse Manual Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Parse Manual Draft": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Save Manual Article",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Save Manual Article": {
+      "main": [
+        [
+          {
+            "node": "Code: Attach Manual Article ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Attach Manual Article ID": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Save Manual Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Save Manual Draft": {
+      "main": [
+        [
+          {
+            "node": "HTTP: CF Manual Image (FLUX.2 Dev)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prep Manual Satori": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Upload Manual Raw",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Upload Manual Raw": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Satori Render Manual",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Satori Render Manual": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Upload Manual Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Upload Manual Card": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Manual TG Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Manual TG Card": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Send Manual Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: TG Send Manual Card": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Save Manual Meta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Stash Queue Cmd": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Get Publishing Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Get Publishing Queue": {
+      "main": [
+        [
+          {
+            "node": "Code: Format Publishing Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Format Publishing Queue": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Send Queue List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Stash System Cmd": {
+      "main": [
+        [
+          {
+            "node": "Switch: System Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Activate Kill-Switch": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Confirm Emergency Stop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Format System Status": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Send System Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: CF Manual Image (FLUX.1 Schnell Fallback)": {
+      "main": [
+        [
+          {
+            "node": "Code: Prep Manual Satori",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: CF Reroll Image (FLUX.1 Schnell Fallback)": {
+      "main": [
+        [
+          {
+            "node": "Code: Prep Reroll Satori",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Lisbon"
+  },
+  "tags": [
+    {
+      "name": "tortuga"
+    },
+    {
+      "name": "phase-2"
+    }
+  ]
+}

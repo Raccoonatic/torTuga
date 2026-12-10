@@ -1,0 +1,1423 @@
+{
+  "id": "tortugaPhase2QueueDispatcher",
+  "name": "04_TorTuga_Phase3_Meta_TriPublisher",
+  "active": false,
+  "nodes": [
+    {
+      "id": "p4-schedule",
+      "name": "Check Queue Every 1 Min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        360
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "p4-sb-claim",
+      "name": "HTTP: SB Claim Due Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        360
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/rpc/claim_due_queued_post' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ p_is_live: String($env.IG_PUBLISH_MODE || 'live').trim().toLowerCase() === 'live' }) }}"
+      }
+    },
+    {
+      "id": "p4-prep-payload",
+      "name": "Code: Prepare Tri-Platform Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const resp = $input.first().json || {};\nif (resp.claimed !== true || !resp.draft) {\n  return [];\n}\n\nconst d = resp.draft;\nconst sbBase = $env.SUPABASE_URL.replace(/\\/+$/, '');\nconst editionNum = d.edition_number ? Number(d.edition_number) : null;\nconst editionPad = editionNum ? String(editionNum).padStart(4, '0') : null;\nconst editionTag = editionPad ? `#${editionPad}` : '(DRY-RUN)';\nconst headline = String(d.edited_headline || d.ai_headline || 'Untitled').trim();\nconst lead = String(d.lead_paragraph || '').trim();\nconst prio = d.is_manual_priority ? '⚡ PRIORITY ' : '';\n\nconst existingCardUrl = String(d.card_image_url || '').trim();\nif (!existingCardUrl.startsWith('https://')) {\n  throw new Error(`Invalid public HTTPS card_image_url for draft ${d.id}: ${existingCardUrl}`);\n}\n\nconst sourceUrl = String(resp.source_url || d.fact_sheet?.source_url || '').trim();\nconst hasRealUrl = /^https?:\\/\\//i.test(sourceUrl);\nconst modeEnv = String($env.IG_PUBLISH_MODE || 'live').trim().toLowerCase();\nconst liveAllowed = modeEnv === 'live';\nconst graphVer = String($env.META_GRAPH_VERSION || $env.INSTAGRAM_GRAPH_VERSION || 'v25.0').trim();\n\n// 1. Instagram config\nconst metaSysToken = String(resp.meta_system_user_token || $env.META_SYSTEM_USER_TOKEN || '').trim();\nconst legacyIgToken = String(resp.ig_access_token || $env.INSTAGRAM_ACCESS_TOKEN || '').trim();\nconst igUserId = String(resp.ig_user_id || $env.INSTAGRAM_USER_ID || '').trim();\nconst igToken = metaSysToken || legacyIgToken;\nconst igHost = metaSysToken\n  ? `https://graph.facebook.com/${graphVer}`\n  : `https://graph.instagram.com/${graphVer}`;\nconst igEnabled = liveAllowed && Boolean(igToken) && Boolean(igUserId);\n\n// 2. Facebook Page config\nconst fbPageId = String(resp.fb_page_id || $env.FB_PAGE_ID || '').trim();\nconst fbPageToken = String(resp.fb_page_access_token || $env.FB_PAGE_ACCESS_TOKEN || '').trim();\nconst fbFlag = String($env.FB_PUBLISH_ENABLED || 'true').trim().toLowerCase() !== 'false';\nconst fbEnabled = liveAllowed && fbFlag && Boolean(fbPageId) && Boolean(fbPageToken);\n\n// 3. Threads config\nconst thUserId = String(resp.threads_user_id || $env.THREADS_USER_ID || '').trim();\nconst thToken = String(resp.threads_access_token || $env.THREADS_ACCESS_TOKEN || '').trim();\nconst thFlag = String($env.THREADS_PUBLISH_ENABLED || 'true').trim().toLowerCase() !== 'false';\nconst thEnabled = liveAllowed && thFlag && Boolean(thUserId) && Boolean(thToken);\n\nconst anyLive = igEnabled || fbEnabled || thEnabled;\nconst shouldStampEdition = anyLive && Boolean(editionNum);\n\nconst rawImageUrl = `${sbBase}/storage/v1/object/public/cards/raw_${d.id}.jpg`;\nconst publishedStoragePath = editionPad ? `published/ed_${editionPad}.jpg` : `card_${d.id}.jpg`;\nconst stampedCardUrl = `${sbBase}/storage/v1/object/public/cards/${publishedStoragePath}`;\n\n// Platform-native captions\nconst igCaption = String(d.ig_caption || headline).trim().slice(0, 2150);\n\nlet fbCaption = igCaption;\nif (hasRealUrl) {\n  fbCaption = fbCaption.replace(/\\s*—\\s*link da notícia original na bio\\.?/i, '');\n  fbCaption = `${fbCaption}\\n\\n🔗 Notícia original: ${sourceUrl}`;\n}\n\nlet thBase = `${headline}\\n\\n${lead}`.trim();\nif (hasRealUrl) {\n  const suffix = `\\n\\n🔗 ${sourceUrl}`;\n  const maxBody = Math.max(80, 495 - suffix.length);\n  if (thBase.length > maxBody) thBase = thBase.slice(0, maxBody - 1).trim() + '…';\n  thBase = `${thBase}${suffix}`;\n} else if (thBase.length > 495) {\n  thBase = thBase.slice(0, 494).trim() + '…';\n}\n\nreturn [{\n  json: {\n    draft_id: d.id,\n    edition_number: editionNum,\n    edition_tag: editionTag,\n    headline,\n    category: d.category || 'Política',\n    card_image_url: existingCardUrl,\n    stamped_card_url: stampedCardUrl,\n    published_storage_path: publishedStoragePath,\n    should_stamp_edition: shouldStampEdition,\n    satori_body: {\n      headline,\n      category: d.category || 'Política',\n      editionNumber: editionNum,\n      imageUrl: rawImageUrl\n    },\n    is_manual_priority: Boolean(d.is_manual_priority),\n    prio_prefix: prio,\n    any_live: anyLive,\n    // IG\n    ig_enabled: igEnabled,\n    ig_token: igToken,\n    ig_user_id: igUserId,\n    ig_api_base: igHost,\n    ig_caption: igCaption,\n    // FB\n    fb_enabled: fbEnabled,\n    fb_page_id: fbPageId,\n    fb_page_token: fbPageToken,\n    fb_api_base: `https://graph.facebook.com/${graphVer}`,\n    fb_caption: fbCaption.slice(0, 4000),\n    // Threads\n    th_enabled: thEnabled,\n    th_user_id: thUserId,\n    th_token: thToken,\n    th_caption: thBase,\n    // Result accumulators\n    ig_status: 'skipped',\n    ig_container_id: '',\n    ig_media_id: '',\n    ig_permalink: '',\n    ig_error: '',\n    fb_status: 'skipped',\n    fb_post_id: '',\n    fb_permalink: '',\n    fb_error: '',\n    th_status: 'skipped',\n    th_post_id: '',\n    th_permalink: '',\n    th_error: ''\n  }\n}];"
+      }
+    },
+    {
+      "id": "p4-if-ig",
+      "name": "IF: Publish to Instagram?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-ig-en",
+              "leftValue": "={{ $json.ig_enabled }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p4-ig-create",
+      "name": "HTTP: IG Create Media Container",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1900,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.ig_api_base + '/' + $json.ig_user_id + '/media' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $json.ig_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ image_url: $json.card_image_url, caption: $json.ig_caption }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 4000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p4-ig-wait",
+      "name": "Wait: 6s for IG Processing",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2140,
+        140
+      ],
+      "parameters": {
+        "amount": 6,
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "p4-ig-publish",
+      "name": "HTTP: IG Publish Media Container",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2360,
+        140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Code: Stash Ready Payload').first().json.ig_api_base + '/' + $('Code: Stash Ready Payload').first().json.ig_user_id + '/media_publish' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $('Code: Stash Ready Payload').first().json.ig_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ creation_id: $('HTTP: IG Create Media Container').first().json.id }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p4-ig-permalink",
+      "name": "HTTP: IG Fetch Permalink",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2600,
+        140
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Code: Stash Ready Payload').first().json.ig_api_base + '/' + $json.id + '?fields=id,permalink' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $('Code: Stash Ready Payload').first().json.ig_token }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p4-ig-ok",
+      "name": "Code: Record IG Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2840,
+        140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const base = $('Code: Stash Ready Payload').first().json;\nconst permResp = $input.first().json || {};\nconst containerId = String($('HTTP: IG Create Media Container').first().json.id || '');\nconst mediaId = String($('HTTP: IG Publish Media Container').first().json.id || '');\nreturn [{\n  json: {\n    ...base,\n    ig_status: 'published',\n    ig_container_id: containerId,\n    ig_media_id: mediaId,\n    ig_permalink: String(permResp.permalink || ''),\n    ig_error: ''\n  }\n}];"
+      }
+    },
+    {
+      "id": "p4-ig-err",
+      "name": "Code: Record IG Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2840,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const base = $('Code: Stash Ready Payload').first().json;\nconst err = $input.first().json || {};\nconst msg = String(err.error?.message || err.message || JSON.stringify(err)).slice(0, 350);\nreturn [{\n  json: {\n    ...base,\n    ig_status: 'failed',\n    ig_error: msg\n  }\n}];"
+      }
+    },
+    {
+      "id": "p4-ig-skip",
+      "name": "Code: Record IG Skipped",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2840,
+        440
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { ...$('Code: Stash Ready Payload').first().json, ig_status: 'skipped' } }];"
+      }
+    },
+    {
+      "id": "p4-stash-after-ig",
+      "name": "Code: Stash After IG",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "p4-if-fb",
+      "name": "IF: Publish to Facebook Page?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-fb-en",
+              "leftValue": "={{ $json.fb_enabled }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p4-fb-publish",
+      "name": "HTTP: FB Publish Page Photo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3540,
+        240
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.fb_api_base + '/' + $json.fb_page_id + '/photos' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $json.fb_page_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ url: $json.card_image_url, message: $json.fb_caption, published: true }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 4000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p4-fb-ok",
+      "name": "Code: Record FB Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3800,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const base = $('Code: Stash After IG').first().json;\nconst resp = $input.first().json || {};\nconst postId = String(resp.post_id || resp.id || '');\nconst permalink = postId ? `https://www.facebook.com/${postId}` : '';\nreturn [{\n  json: {\n    ...base,\n    fb_status: 'published',\n    fb_post_id: postId,\n    fb_permalink: permalink,\n    fb_error: ''\n  }\n}];"
+      }
+    },
+    {
+      "id": "p4-fb-err",
+      "name": "Code: Record FB Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3800,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const base = $('Code: Stash After IG').first().json;\nconst err = $input.first().json || {};\nconst msg = String(err.error?.message || err.message || JSON.stringify(err)).slice(0, 350);\nreturn [{\n  json: {\n    ...base,\n    fb_status: 'failed',\n    fb_error: msg\n  }\n}];"
+      }
+    },
+    {
+      "id": "p4-fb-skip",
+      "name": "Code: Record FB Skipped",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3800,
+        460
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { ...$('Code: Stash After IG').first().json, fb_status: 'skipped' } }];"
+      }
+    },
+    {
+      "id": "p4-stash-after-fb",
+      "name": "Code: Stash After FB",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4040,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "p4-if-th",
+      "name": "IF: Publish to Threads?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4260,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-th-en",
+              "leftValue": "={{ $json.th_enabled }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p4-th-create",
+      "name": "HTTP: Threads Create Container",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4500,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://graph.threads.com/v1.0/' + $json.th_user_id + '/threads' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $json.th_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ media_type: 'IMAGE', image_url: $json.card_image_url, text: $json.th_caption }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 4000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p4-th-wait",
+      "name": "Wait: 12s for Threads Processing",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4740,
+        140
+      ],
+      "parameters": {
+        "amount": 12,
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "p4-th-publish",
+      "name": "HTTP: Threads Publish Container",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4960,
+        140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://graph.threads.com/v1.0/' + $('Code: Stash After FB').first().json.th_user_id + '/threads_publish' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $('Code: Stash After FB').first().json.th_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ creation_id: $('HTTP: Threads Create Container').first().json.id }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p4-th-permalink",
+      "name": "HTTP: Threads Fetch Permalink",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5200,
+        140
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://graph.threads.com/v1.0/' + $json.id + '?fields=id,permalink' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $('Code: Stash After FB').first().json.th_token }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "p4-th-ok",
+      "name": "Code: Record Threads Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5440,
+        140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const base = $('Code: Stash After FB').first().json;\nconst permResp = $input.first().json || {};\nconst postId = String($('HTTP: Threads Publish Container').first().json.id || '');\nreturn [{\n  json: {\n    ...base,\n    th_status: 'published',\n    th_post_id: postId,\n    th_permalink: String(permResp.permalink || ''),\n    th_error: ''\n  }\n}];"
+      }
+    },
+    {
+      "id": "p4-th-err",
+      "name": "Code: Record Threads Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5440,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const base = $('Code: Stash After FB').first().json;\nconst err = $input.first().json || {};\nconst msg = String(err.error?.message || err.message || JSON.stringify(err)).slice(0, 350);\nreturn [{\n  json: {\n    ...base,\n    th_status: 'failed',\n    th_error: msg\n  }\n}];"
+      }
+    },
+    {
+      "id": "p4-th-skip",
+      "name": "Code: Record Threads Skipped",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5440,
+        440
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { ...$('Code: Stash After FB').first().json, th_status: 'skipped' } }];"
+      }
+    },
+    {
+      "id": "p4-finalize-summary",
+      "name": "Code: Build Publish Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5700,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r = $input.first().json;\nconst anySucceeded = (r.ig_status === 'published' || r.fb_status === 'published' || r.th_status === 'published');\nconst isDryRun = !r.any_live;\nconst allFailed = r.any_live && !anySucceeded;\n\nconst errors = [];\nif (r.ig_error) errors.push(`IG: ${r.ig_error}`);\nif (r.fb_error) errors.push(`FB: ${r.fb_error}`);\nif (r.th_error) errors.push(`Threads: ${r.th_error}`);\nconst combinedError = errors.join(' | ').slice(0, 950);\n\nconst fmtLine = (label, status, link, err) => {\n  if (status === 'published') return `• ${label}: ✅ Live${link ? ' — ' + link : ''}`;\n  if (status === 'failed') return `• ${label}: ❌ Failed (${err.slice(0, 120)})`;\n  return `• ${label}: ⏭️ Skipped`;\n};\n\nlet tgText = '';\nif (isDryRun) {\n  tgText = [\n    `🧪 ${r.prio_prefix}DRY-RUN DISPATCHED ${r.edition_tag}`,\n    `(Run 'make wizard' to connect Instagram, Facebook Page & Threads)`,\n    `Category: ${r.category}`,\n    `Headline: ${r.headline}`\n  ].join('\\n');\n} else if (allFailed) {\n  tgText = [\n    `❌ PUBLISH FAILED ON ALL TARGETS ${r.edition_tag}`,\n    `Headline: ${r.headline}`,\n    '',\n    fmtLine('Instagram', r.ig_status, r.ig_permalink, r.ig_error),\n    fmtLine('Facebook', r.fb_status, r.fb_permalink, r.fb_error),\n    fmtLine('Threads', r.th_status, r.th_permalink, r.th_error),\n    '',\n    `(Post returned to approved state with error logged in Supabase.)`\n  ].join('\\n');\n} else {\n  tgText = [\n    `🚀 ${r.prio_prefix}PUBLISHED ${r.edition_tag}`,\n    `Category: ${r.category}`,\n    `Headline: ${r.headline}`,\n    '',\n    fmtLine('Instagram', r.ig_status, r.ig_permalink, r.ig_error),\n    fmtLine('Facebook', r.fb_status, r.fb_permalink, r.fb_error),\n    fmtLine('Threads', r.th_status, r.th_permalink, r.th_error)\n  ].join('\\n');\n}\n\nreturn [{\n  json: {\n    draft_id: r.draft_id,\n    card_image_url: r.card_image_url,\n    all_failed: allFailed,\n    is_dry_run: isDryRun,\n    combined_error: combinedError,\n    sb_publish_payload: {\n      p_draft_id: r.draft_id,\n      p_ig_container_id: isDryRun ? 'dry-run' : r.ig_container_id,\n      p_ig_media_id: isDryRun ? 'dry-run' : r.ig_media_id,\n      p_ig_permalink: r.ig_permalink,\n      p_fb_post_id: r.fb_post_id,\n      p_fb_permalink: r.fb_permalink,\n      p_threads_post_id: r.th_post_id,\n      p_threads_permalink: r.th_permalink,\n      p_publish_error: combinedError || null,\n      p_card_image_url: r.card_image_url\n    },\n    tg_caption: tgText.slice(0, 1020)\n  }\n}];"
+      }
+    },
+    {
+      "id": "p4-if-all-failed",
+      "name": "IF: All Targets Failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5940,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-all-fail",
+              "leftValue": "={{ $json.all_failed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p4-sb-mark-failed",
+      "name": "HTTP: SB Mark Publish Failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6180,
+        260
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/rpc/mark_post_publish_failed' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ p_draft_id: $json.draft_id, p_error: $json.combined_error }) }}"
+      }
+    },
+    {
+      "id": "p4-tg-send-error",
+      "name": "HTTP: TG Alert Publish Error",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6420,
+        260
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_CHAT_ID, text: $('Code: Build Publish Summary').first().json.tg_caption }) }}"
+      }
+    },
+    {
+      "id": "p4-sb-mark-published",
+      "name": "HTTP: SB Mark Published",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6180,
+        460
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/rest/v1/rpc/mark_post_published' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.sb_publish_payload) }}"
+      }
+    },
+    {
+      "id": "p4-tg-send-confirm",
+      "name": "HTTP: TG Confirm Multi-Publish",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6420,
+        460
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendPhoto' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_CHAT_ID, photo: $('Code: Build Publish Summary').first().json.card_image_url + '?v=' + Date.now(), caption: $('Code: Build Publish Summary').first().json.tg_caption }) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2500
+    },
+    {
+      "id": "p4-if-stamp",
+      "name": "IF: Stamp Published Edition?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        700,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-stamp-ed",
+              "leftValue": "={{ $json.should_stamp_edition }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "p4-satori-stamp",
+      "name": "HTTP: Satori Stamp Edition Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        240
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://satori:3000/render",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.satori_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p4-sb-upload-stamped",
+      "name": "HTTP: SB Upload Stamped Edition",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL.replace(/\\/+$/, '') + '/storage/v1/object/cards/' + $('Code: Prepare Tri-Platform Payload').first().json.published_storage_path }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "image/jpeg"
+            },
+            {
+              "name": "x-upsert",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "p4-apply-stamped-url",
+      "name": "Code: Use Stamped Card URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const base = $('Code: Prepare Tri-Platform Payload').first().json;\nreturn [{ json: { ...base, card_image_url: base.stamped_card_url } }];"
+      }
+    },
+    {
+      "id": "p4-keep-existing-url",
+      "name": "Code: Keep Existing Card URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: $('Code: Prepare Tri-Platform Payload').first().json }];"
+      }
+    },
+    {
+      "id": "p4-stash-ready",
+      "name": "Code: Stash Ready Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all();"
+      }
+    }
+  ],
+  "connections": {
+    "Check Queue Every 1 Min": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Claim Due Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Claim Due Post": {
+      "main": [
+        [
+          {
+            "node": "Code: Prepare Tri-Platform Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prepare Tri-Platform Payload": {
+      "main": [
+        [
+          {
+            "node": "IF: Stamp Published Edition?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Publish to Instagram?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: IG Create Media Container",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record IG Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: IG Create Media Container": {
+      "main": [
+        [
+          {
+            "node": "Wait: 6s for IG Processing",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record IG Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait: 6s for IG Processing": {
+      "main": [
+        [
+          {
+            "node": "HTTP: IG Publish Media Container",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: IG Publish Media Container": {
+      "main": [
+        [
+          {
+            "node": "HTTP: IG Fetch Permalink",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record IG Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: IG Fetch Permalink": {
+      "main": [
+        [
+          {
+            "node": "Code: Record IG Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record IG Success": {
+      "main": [
+        [
+          {
+            "node": "Code: Stash After IG",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record IG Error": {
+      "main": [
+        [
+          {
+            "node": "Code: Stash After IG",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record IG Skipped": {
+      "main": [
+        [
+          {
+            "node": "Code: Stash After IG",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Stash After IG": {
+      "main": [
+        [
+          {
+            "node": "IF: Publish to Facebook Page?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Publish to Facebook Page?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: FB Publish Page Photo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record FB Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: FB Publish Page Photo": {
+      "main": [
+        [
+          {
+            "node": "Code: Record FB Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record FB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record FB Success": {
+      "main": [
+        [
+          {
+            "node": "Code: Stash After FB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record FB Error": {
+      "main": [
+        [
+          {
+            "node": "Code: Stash After FB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record FB Skipped": {
+      "main": [
+        [
+          {
+            "node": "Code: Stash After FB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Stash After FB": {
+      "main": [
+        [
+          {
+            "node": "IF: Publish to Threads?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Publish to Threads?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Threads Create Container",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record Threads Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Threads Create Container": {
+      "main": [
+        [
+          {
+            "node": "Wait: 12s for Threads Processing",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record Threads Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait: 12s for Threads Processing": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Threads Publish Container",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Threads Publish Container": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Threads Fetch Permalink",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record Threads Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Threads Fetch Permalink": {
+      "main": [
+        [
+          {
+            "node": "Code: Record Threads Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record Threads Success": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Publish Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record Threads Error": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Publish Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record Threads Skipped": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Publish Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Publish Summary": {
+      "main": [
+        [
+          {
+            "node": "IF: All Targets Failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: All Targets Failed?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Mark Publish Failed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: SB Mark Published",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Mark Publish Failed": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Alert Publish Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Mark Published": {
+      "main": [
+        [
+          {
+            "node": "HTTP: TG Confirm Multi-Publish",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Stamp Published Edition?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Satori Stamp Edition Card",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Keep Existing Card URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Satori Stamp Edition Card": {
+      "main": [
+        [
+          {
+            "node": "HTTP: SB Upload Stamped Edition",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Keep Existing Card URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: SB Upload Stamped Edition": {
+      "main": [
+        [
+          {
+            "node": "Code: Use Stamped Card URL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Keep Existing Card URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Use Stamped Card URL": {
+      "main": [
+        [
+          {
+            "node": "Code: Stash Ready Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Keep Existing Card URL": {
+      "main": [
+        [
+          {
+            "node": "Code: Stash Ready Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Stash Ready Payload": {
+      "main": [
+        [
+          {
+            "node": "IF: Publish to Instagram?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Lisbon"
+  },
+  "tags": [
+    {
+      "name": "tortuga"
+    },
+    {
+      "name": "phase-3"
+    }
+  ]
+}
