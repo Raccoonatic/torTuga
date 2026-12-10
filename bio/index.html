@@ -50,7 +50,7 @@
     }
 
     /* =========================================================================
-       TOP "ÚLTIMA HORA" BAND — ONLY PLACE WITH DARKER-MINT STEPPED-FRET ACCENT
+       TOP "ÚLTIMA HORA" BAND — DARKER-MINT STEPPED-FRET + COMICALLY SLOW CRAWL
        ========================================================================= */
     .ticker-wrap {
       position: relative;
@@ -73,7 +73,8 @@
     .ticker-track {
       display: inline-block;
       padding-left: 100%;
-      animation: ticker-scroll 30s linear infinite;
+      /* ~40% slower than 30s -> comically slow turtle crawl */
+      animation: ticker-scroll 52s linear infinite;
       text-shadow: 0 1px 0 rgba(0, 255, 140, 0.55);
     }
 
@@ -97,87 +98,20 @@
     }
 
     /* =========================================================================
-       MASTHEAD — CENTERED RESPONSIVE BANNER + RIGHT EXPRESSION MASCOT & IG CTA
+       SYMMETRICAL HEADER STAGE — TUGA LEFT | BANNER-ONLY BOX | TUGA RIGHT
        ========================================================================= */
-    .masthead {
-      position: relative;
-      background: var(--surface);
-      border: 3px solid var(--ink);
-      box-shadow: 6px 6px 0 var(--mint);
-      padding: 18px 20px;
-      margin-bottom: 22px;
+    .masthead-stage {
       display: grid;
-      grid-template-columns: 128px minmax(0, 1fr) 128px;
+      grid-template-columns: minmax(84px, 132px) minmax(0, 1fr) minmax(84px, 132px);
       align-items: center;
-      gap: 14px;
-      overflow: hidden;
+      justify-items: center;
+      gap: 16px;
+      margin-bottom: 22px;
     }
 
-    /* Subtle Ben-Day halftone corner accents on masthead */
-    .masthead::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      background-image: radial-gradient(rgba(0, 255, 140, 0.24) 1.6px, transparent 1.6px);
-      background-size: 9px 9px;
-      -webkit-mask-image: linear-gradient(135deg, rgba(0,0,0,0.5) 0%, transparent 22%, transparent 78%, rgba(0,0,0,0.5) 100%);
-      mask-image: linear-gradient(135deg, rgba(0,0,0,0.5) 0%, transparent 22%, transparent 78%, rgba(0,0,0,0.5) 100%);
-      opacity: 0.75;
-    }
-
-    .masthead-spacer {
-      min-width: 0;
-    }
-
-    .banner-btn {
-      position: relative;
-      z-index: 1;
-      background: transparent;
-      border: 2px solid transparent;
-      padding: 4px 8px;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+    .tuga-flank {
       width: 100%;
-    }
-    .banner-btn:hover {
-      border-color: var(--ink);
-    }
-
-    .banner-img {
-      display: block;
-      width: 100%;
-      max-width: clamp(220px, 46vw, 540px);
-      height: auto;
-      object-fit: contain;
-    }
-
-    .banner-fallback {
-      font-family: 'Bricolage Grotesque', sans-serif;
-      font-weight: 800;
-      font-size: clamp(1.8rem, 5vw, 3rem);
-      letter-spacing: -0.03em;
-      line-height: 1;
-      color: var(--ink);
-    }
-    .banner-fallback .tuga { color: var(--mint); }
-
-    .masthead-right {
-      position: relative;
-      z-index: 1;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      width: 100%;
-    }
-
-    .tuga-react-box {
-      width: 100%;
-      max-width: 112px;
+      max-width: 122px;
       aspect-ratio: 1 / 1;
       display: flex;
       align-items: center;
@@ -191,23 +125,85 @@
       display: block;
       /* Instant switch, zero transition */
       transition: none !important;
-      filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.75));
+      filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.8));
+      user-select: none;
+      -webkit-user-drag: none;
     }
+
+    .masthead-center {
+      width: 100%;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+
+    /* Tightly fits ONLY the banner — non-interactive, zero hover outline */
+    .masthead-box {
+      position: relative;
+      width: fit-content;
+      max-width: 100%;
+      background: var(--surface);
+      border: 3px solid var(--ink);
+      box-shadow: 6px 6px 0 var(--mint);
+      padding: clamp(12px, 2.2vw, 20px) clamp(16px, 3vw, 28px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    /* Subtle Ben-Day halftone corner accents on banner box */
+    .masthead-box::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image: radial-gradient(rgba(0, 255, 140, 0.24) 1.6px, transparent 1.6px);
+      background-size: 9px 9px;
+      -webkit-mask-image: linear-gradient(135deg, rgba(0,0,0,0.5) 0%, transparent 22%, transparent 78%, rgba(0,0,0,0.5) 100%);
+      mask-image: linear-gradient(135deg, rgba(0,0,0,0.5) 0%, transparent 22%, transparent 78%, rgba(0,0,0,0.5) 100%);
+      opacity: 0.75;
+    }
+
+    .banner-img {
+      position: relative;
+      z-index: 1;
+      display: block;
+      width: 100%;
+      max-width: clamp(200px, 46vw, 540px);
+      height: auto;
+      object-fit: contain;
+      user-select: none;
+      -webkit-user-drag: none;
+    }
+
+    .banner-fallback {
+      position: relative;
+      z-index: 1;
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 800;
+      font-size: clamp(1.6rem, 5vw, 3rem);
+      letter-spacing: -0.03em;
+      line-height: 1;
+      color: var(--ink);
+    }
+    .banner-fallback .tuga { color: var(--mint); }
 
     .ig-cta {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
-      width: 100%;
+      gap: 6px;
       background: var(--mint);
       color: #09090B;
       text-decoration: none;
       font-family: 'IBM Plex Mono', monospace;
       font-weight: 700;
-      font-size: 0.64rem;
-      letter-spacing: 0.01em;
-      padding: 5px 6px;
+      font-size: 0.72rem;
+      letter-spacing: 0.02em;
+      padding: 5px 12px;
       border: 2px solid #09090B;
       box-shadow: 3px 3px 0 var(--ink);
       white-space: nowrap;
@@ -220,35 +216,29 @@
     }
 
     @media (max-width: 680px) {
-      .masthead {
-        grid-template-columns: minmax(0, 1fr) 96px;
-        padding: 14px 12px;
+      .masthead-stage {
+        grid-template-columns: 64px minmax(0, 1fr) 64px;
         gap: 10px;
       }
-      .masthead-spacer {
-        display: none;
-      }
-      .tuga-react-box {
-        max-width: 84px;
+      .tuga-flank {
+        max-width: 64px;
       }
       .ig-cta {
-        font-size: 0.56rem;
-        padding: 4px 4px;
+        font-size: 0.66rem;
+        padding: 4px 10px;
       }
     }
 
     @media (max-width: 420px) {
-      .masthead {
-        grid-template-columns: 1fr;
-        justify-items: center;
-        text-align: center;
+      .masthead-stage {
+        grid-template-columns: 50px minmax(0, 1fr) 50px;
+        gap: 8px;
       }
-      .masthead-right {
-        max-width: 120px;
-        gap: 6px;
+      .tuga-flank {
+        max-width: 50px;
       }
-      .tuga-react-box {
-        max-width: 82px;
+      .masthead-box {
+        padding: 10px 12px;
       }
     }
 
@@ -699,30 +689,28 @@
   </div>
 
   <div class="container">
-    <!-- HEADER MASTHEAD: CENTERED RESPONSIVE BANNER + RIGHT TUGA REACTION & SMALL IG CTA -->
-    <header class="masthead" id="inicio">
-      <div class="masthead-spacer" aria-hidden="true"></div>
-
-      <button type="button" class="banner-btn" id="homeBannerBtn" aria-label="Voltar à página inicial">
+    <!-- SYMMETRICAL HEADER STAGE: LEFT TUGA | BANNER-ONLY BOX | RIGHT TUGA -->
+    <header class="masthead-stage" id="inicio">
+      <div class="tuga-flank tuga-flank-left">
         <img
-          src="./assets/banner.png"
-          alt="A TorTuga Demente"
-          class="banner-img"
-          onerror="this.style.display='none'; document.getElementById('banner-fb').style.display='block';"
+          id="tugaMascotLeft"
+          src="./assets/tuga/Tuga_main.png"
+          alt="TorTuga Mascot"
+          class="tuga-react-img"
         />
-        <div id="banner-fb" class="banner-fallback" style="display:none;">
-          Tor<span class="tuga">Tuga</span> Demente
-        </div>
-      </button>
+      </div>
 
-      <div class="masthead-right">
-        <div class="tuga-react-box">
+      <div class="masthead-center">
+        <div class="masthead-box">
           <img
-            id="tugaMascot"
-            src="./assets/tuga/Tuga_main.png"
-            alt="TorTuga Mascot"
-            class="tuga-react-img"
+            src="./assets/banner.png"
+            alt="A TorTuga Demente"
+            class="banner-img"
+            onerror="this.style.display='none'; document.getElementById('banner-fb').style.display='block';"
           />
+          <div id="banner-fb" class="banner-fallback" style="display:none;">
+            Tor<span class="tuga">Tuga</span> Demente
+          </div>
         </div>
         <a
           class="ig-cta"
@@ -732,6 +720,15 @@
         >
           @tortugademente ↗
         </a>
+      </div>
+
+      <div class="tuga-flank tuga-flank-right">
+        <img
+          id="tugaMascotRight"
+          src="./assets/tuga/Tuga_main.png"
+          alt="TorTuga Mascot"
+          class="tuga-react-img"
+        />
       </div>
     </header>
 
@@ -807,8 +804,8 @@
     // =========================================================================
     // AUTO-WIRED BY `make` (scripts/06_phase3_sync.sh)
     // =========================================================================
-    const SUPABASE_URL = 'https://dvrwzxuhcljqsybpwlbh.supabase.co';
-    const SUPABASE_ANON_KEY = 'sb_publishable_quprav-R-jl_kxbwqT5m-A_XMY-HybB';
+    const SUPABASE_URL = 'https://YOUR-PROJECT-REF.supabase.co';
+    const SUPABASE_ANON_KEY = 'YOUR-SUPABASE-ANON-KEY';
 
     const CATEGORIES = [
       { key: 'HOME',           label: 'Início',         color: '#00FF8C', ink: '#09090B' },
@@ -862,7 +859,7 @@
       'elpais.com': 'El País'
     };
 
-    // Instant Tuga Expression Switcher (preloaded for zero-delay swap)
+    // Instant Dual-Tuga Expression Switcher (preloaded for zero-delay swap)
     const TUGA_EXPRESSIONS = [
       './assets/tuga/Tuga_main.png',
       './assets/tuga/Tuga_caffeine.png',
@@ -872,25 +869,37 @@
       './assets/tuga/Tuga_sass.png',
       './assets/tuga/Tuga_skeptic.png'
     ];
-    let currentExprIdx = 0;
+    let leftExprIdx = 0;
+    let rightExprIdx = 0;
 
     TUGA_EXPRESSIONS.forEach(src => {
       const img = new Image();
       img.src = src;
     });
 
-    function switchTugaExpression() {
-      const el = document.getElementById('tugaMascot');
-      if (!el || TUGA_EXPRESSIONS.length < 2) return;
-      let nextIdx = currentExprIdx;
-      while (nextIdx === currentExprIdx) {
-        nextIdx = Math.floor(Math.random() * TUGA_EXPRESSIONS.length);
+    function pickDifferentIndex(excludeIndices) {
+      const excluded = new Set(excludeIndices);
+      const candidates = [];
+      for (let i = 0; i < TUGA_EXPRESSIONS.length; i++) {
+        if (!excluded.has(i)) candidates.push(i);
       }
-      currentExprIdx = nextIdx;
-      el.src = TUGA_EXPRESSIONS[currentExprIdx];
+      if (candidates.length === 0) return 0;
+      return candidates[Math.floor(Math.random() * candidates.length)];
     }
 
-    // Delegated hover listener so ANY button (including dynamically rendered card buttons) switches expression
+    function switchTugaExpression() {
+      const leftEl = document.getElementById('tugaMascotLeft');
+      const rightEl = document.getElementById('tugaMascotRight');
+      if (!leftEl && !rightEl) return;
+
+      leftExprIdx = pickDifferentIndex([leftExprIdx]);
+      rightExprIdx = pickDifferentIndex([rightExprIdx, leftExprIdx]);
+
+      if (leftEl) leftEl.src = TUGA_EXPRESSIONS[leftExprIdx];
+      if (rightEl) rightEl.src = TUGA_EXPRESSIONS[rightExprIdx];
+    }
+
+    // Delegated hover listener so ANY button switches both left & right Tuga expressions instantly
     document.addEventListener('mouseover', (e) => {
       const btn = e.target.closest('button, .btn-source, .ig-cta');
       if (!btn) return;
@@ -1001,7 +1010,7 @@
       nav.querySelectorAll('.filter-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           activeView = btn.dataset.cat;
-          switchTugaExpression(); // Also switch mascot on mobile tap
+          switchTugaExpression(); // Also switch both mascots on mobile tap
           renderFilters();
           renderActiveView();
         });
@@ -1084,11 +1093,6 @@
         switchTugaExpression();
         goHome();
       }
-    });
-
-    document.getElementById('homeBannerBtn').addEventListener('click', () => {
-      switchTugaExpression();
-      goHome();
     });
 
     document.getElementById('editionSearchForm').addEventListener('submit', (e) => {
