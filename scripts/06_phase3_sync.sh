@@ -7,7 +7,7 @@
 #    By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█        #
 #                                                    ███████░░░░███████        #
 #    Created: 2026/12/09 15:24:15 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░       #
-#    Updated: 2026/12/10 00:06:28 by Mapache            ▒ ░██  ██░ ▒           #
+#    Updated: 2026/12/10 11:28:25 by Mapache            ▒ ░██  ██░ ▒           #
 #                                                          ██████              #
 #                                                                              #
 # **************************************************************************** #
@@ -20,19 +20,45 @@ banner "Phase 3 Sync (Bio-Link & IG State)"
 mkdir -p .state
 
 # ------------------------------------------------------------------------------
-# 1. Sync bio/logo.png from Brand Assets
+# 1. Sync Brand PNG Assets into bio/assets/ (Idempotent)
 # ------------------------------------------------------------------------------
-SRC_LOGO=".assets/Brand/.png/Logo+Logotype.png"
-DST_LOGO="bio/logo.png"
+if [ -d "bio" ]; then
+  mkdir -p bio/assets/tuga
+  rm -f bio/logo.png
 
-if [ -f "$SRC_LOGO" ] && [ -d "bio" ]; then
-  SRC_HASH="$(sha256sum "$SRC_LOGO" | awk '{print $1}')"
-  DST_HASH="$( [ -f "$DST_LOGO" ] && sha256sum "$DST_LOGO" | awk '{print $1}' || echo "" )"
-  if [ "$SRC_HASH" = "$DST_HASH" ]; then
-    echo -e "${MINT}✓ Bio-Link logo ${B_WI}'${LIME}${DST_LOGO}${B_WI}' ${MINT}is up to date. ${NEOR}Skipping...${RSET}"
+  ASSET_PAIRS=(
+    ".assets/Brand/.png/Tuga_BannerW_SHADOW.png|bio/assets/banner.png"
+    ".assets/Brand/.png/Logo+Logotype.png|bio/assets/logo.png"
+    ".assets/Brand/.png/Tuga_main.png|bio/assets/tuga/Tuga_main.png"
+    ".assets/Brand/.png/Tuga/Tuga_caffeine.png|bio/assets/tuga/Tuga_caffeine.png"
+    ".assets/Brand/.png/Tuga/Tuga_extra.png|bio/assets/tuga/Tuga_extra.png"
+    ".assets/Brand/.png/Tuga/Tuga_fullbody.png|bio/assets/tuga/Tuga_fullbody.png"
+    ".assets/Brand/.png/Tuga/Tuga_insane.png|bio/assets/tuga/Tuga_insane.png"
+    ".assets/Brand/.png/Tuga/Tuga_poker.png|bio/assets/tuga/Tuga_poker.png"
+    ".assets/Brand/.png/Tuga/Tuga_sass.png|bio/assets/tuga/Tuga_sass.png"
+    ".assets/Brand/.png/Tuga/Tuga_skeptic.png|bio/assets/tuga/Tuga_skeptic.png"
+  )
+
+  SYNCED_COUNT=0
+  for pair in "${ASSET_PAIRS[@]}"; do
+    SRC_FILE="${pair%%|*}"
+    DST_FILE="${pair##*|}"
+    if [ ! -f "$SRC_FILE" ]; then
+      echo -e "${ORNG}⚠ Missing brand asset: ${B_WI}${SRC_FILE}${RSET}"
+      continue
+    fi
+    SRC_HASH="$(sha256sum "$SRC_FILE" | awk '{print $1}')"
+    DST_HASH="$( [ -f "$DST_FILE" ] && sha256sum "$DST_FILE" | awk '{print $1}' || echo "" )"
+    if [ "$SRC_HASH" != "$DST_HASH" ]; then
+      cp "$SRC_FILE" "$DST_FILE"
+      SYNCED_COUNT=$((SYNCED_COUNT + 1))
+    fi
+  done
+
+  if [ "$SYNCED_COUNT" -eq 0 ]; then
+    echo -e "${MINT}✓ Bio-Link assets in ${B_WI}'${LIME}bio/assets/${B_WI}' ${MINT}are up to date. ${NEOR}Skipping...${RSET}"
   else
-    cp "$SRC_LOGO" "$DST_LOGO"
-    echo -e "${LIME}✓ Synced ${DST_LOGO} from ${SRC_LOGO}.${RSET}"
+    echo -e "${LIME}✓ Synced ${SYNCED_COUNT} brand asset(s) into bio/assets/.${RSET}"
   fi
 fi
 
