@@ -701,6 +701,147 @@
       object-fit: contain;
     }
 
+    .footer-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 14px;
+    }
+
+    .footer-legal {
+      color: var(--muted);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .footer-legal:hover {
+      color: var(--mint);
+    }
+
+    /* =========================================================================
+       FROSTED-GLASS TERMS OF SERVICE GATE (NO COOKIES — LOCALSTORAGE ONLY)
+       ========================================================================= */
+    body.tos-locked {
+      overflow: hidden;
+    }
+
+    .tos-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 999;
+      background: rgba(9, 9, 11, 0.62);
+      backdrop-filter: blur(12px) saturate(115%);
+      -webkit-backdrop-filter: blur(12px) saturate(115%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+
+    .tos-modal {
+      position: relative;
+      width: 100%;
+      max-width: 490px;
+      background: var(--surface);
+      border: 3px solid var(--ink);
+      box-shadow: 8px 8px 0 var(--mint);
+      overflow: hidden;
+    }
+
+    .tos-strip {
+      height: 10px;
+      width: 100%;
+      background-color: var(--mint);
+      background-image: radial-gradient(#09090B 1.7px, transparent 1.7px);
+      background-size: 6px 6px;
+      border-bottom: 2px solid #09090B;
+    }
+
+    .tos-body {
+      padding: 24px 22px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      text-align: left;
+    }
+
+    .tos-head {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .tos-mascot {
+      width: 58px;
+      height: 58px;
+      object-fit: contain;
+      flex-shrink: 0;
+      filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.75));
+    }
+
+    .tos-kicker {
+      display: inline-block;
+      background: var(--mint);
+      color: #09090B;
+      font-family: 'IBM Plex Mono', monospace;
+      font-weight: 700;
+      font-size: 0.7rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 2px 8px;
+      margin-bottom: 6px;
+    }
+
+    .tos-title {
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 800;
+      font-size: 1.45rem;
+      line-height: 1.05;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+
+    .tos-text {
+      font-size: 0.92rem;
+      color: #D4D4D8;
+      line-height: 1.55;
+    }
+
+    .tos-text a {
+      color: var(--mint);
+      font-weight: 600;
+      text-underline-offset: 3px;
+    }
+
+    .tos-note {
+      font-family: 'IBM Plex Mono', monospace;
+      font-size: 0.72rem;
+      color: var(--muted);
+      background: var(--bg);
+      border: 1px solid #27272F;
+      padding: 8px 10px;
+    }
+
+    .tos-accept-btn {
+      width: 100%;
+      background: var(--mint);
+      color: #09090B;
+      border: 2px solid #09090B;
+      box-shadow: 4px 4px 0 var(--ink);
+      padding: 12px 16px;
+      font-family: 'IBM Plex Mono', monospace;
+      font-weight: 700;
+      font-size: 0.85rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+    .tos-accept-btn:hover {
+      border-color: var(--ink);
+      outline: 2px solid var(--ink);
+      outline-offset: 2px;
+      transform: translate(-1px, -1px);
+    }
+
     .hidden { display: none !important; }
   </style>
 </head>
@@ -814,7 +955,11 @@
     <!-- FOOTER: COPYRIGHT LEFT + Logo+Logotype.png RIGHT AT 85% OPACITY -->
     <footer>
       <div class="footer-inner">
-        <span>© 2026 A TorTuga Demente — Sátira Lusófona</span>
+        <div class="footer-meta">
+          <span>© 2026 A TorTuga Demente — Sátira Lusófona</span>
+          <a class="footer-legal" href="./terms.html">Termos</a>
+          <a class="footer-legal" href="./privacy.html">Privacidade</a>
+        </div>
         <img
           src="./assets/logo.png"
           alt="A TorTuga Demente"
@@ -822,6 +967,33 @@
         />
       </div>
     </footer>
+  </div>
+
+  <!-- FROSTED-GLASS TERMS OF SERVICE GATE -->
+  <div id="tosBackdrop" class="tos-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tosTitle">
+    <div class="tos-modal">
+      <div class="tos-strip" aria-hidden="true"></div>
+      <div class="tos-body">
+        <div class="tos-head">
+          <img src="./assets/tuga/Tuga_skeptic.png" alt="TorTuga" class="tos-mascot" />
+          <div>
+            <span class="tos-kicker">AVISO DE REDACÇÃO</span>
+            <h2 id="tosTitle" class="tos-title">Antes de entrares na redação...</h2>
+          </div>
+        </div>
+        <p class="tos-text">
+          <strong>A TorTuga Demente</strong> é um jornal de sátira e humor em português. Ao continuar, confirmas que leste e aceitas os nossos
+          <a href="./terms.html" target="_blank" rel="noopener noreferrer">Termos de Serviço</a> e a
+          <a href="./privacy.html" target="_blank" rel="noopener noreferrer">Política de Privacidade</a>.
+        </p>
+        <p class="tos-note">
+          Sem cookies de rastreio nem publicidade. Guardamos apenas a tua confirmação localmente no teu navegador para não voltar a mostrar este aviso.
+        </p>
+        <button type="button" id="tosAcceptBtn" class="tos-accept-btn">
+          Aceitar Termos e Entrar →
+        </button>
+      </div>
+    </div>
   </div>
 
   <script>
@@ -1183,6 +1355,37 @@
       }
     }
 
+    // =========================================================================
+    // TERMS OF SERVICE FROSTED-GLASS GATE (LOCALSTORAGE — ZERO COOKIES)
+    // =========================================================================
+    const TOS_STORAGE_KEY = 'tortuga_tos_accepted_v1';
+
+    function initTosGate() {
+      const backdrop = document.getElementById('tosBackdrop');
+      const acceptBtn = document.getElementById('tosAcceptBtn');
+      if (!backdrop || !acceptBtn) return;
+
+      let accepted = false;
+      try {
+        accepted = localStorage.getItem(TOS_STORAGE_KEY) === '1';
+      } catch (_e) {}
+
+      if (!accepted) {
+        backdrop.classList.remove('hidden');
+        document.body.classList.add('tos-locked');
+      }
+
+      acceptBtn.addEventListener('click', () => {
+        try {
+          localStorage.setItem(TOS_STORAGE_KEY, '1');
+        } catch (_e) {}
+        backdrop.classList.add('hidden');
+        document.body.classList.remove('tos-locked');
+        switchTugaExpression();
+      });
+    }
+
+    initTosGate();
     renderFilters();
     renderActiveView();
     loadPosts();
