@@ -7,7 +7,7 @@
 #    By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█        #
 #                                                    ███████░░░░███████        #
 #    Created: 2026/12/08 11:54:39 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░       #
-#    Updated: 2026/12/12 18:40:56 by Mapache            ▒ ░██  ██░ ▒           #
+#    Updated: 2026/12/12 23:22:55 by Mapache            ▒ ░██  ██░ ▒           #
 #                                                          ██████              #
 #                                                                              #
 # **************************************************************************** #
@@ -20,7 +20,8 @@ mkdir -p .state/workflows
 # Wait until tortuga-n8n is healthy
 echo -e "${CYAN}Waiting for tortuga-n8n to be ready...${RSET}"
 for _ in $(seq 1 30); do
-  if docker exec tortuga-n8n wget -qO- http://127.0.0.1:5678/healthz >/dev/null 2>&1; then
+  if curl -fsS http://127.0.0.1:5678/healthz >/dev/null 2>&1; then
+    sleep 2
     break
   fi
   sleep 2
@@ -35,7 +36,7 @@ LEGACY_IDS=(
   "tortugaPhase3TokenRefresh"
 )
 for legacy_id in "${LEGACY_IDS[@]}"; do
-  docker exec tortuga-n8n n8n unpublish:workflow --id="$legacy_id" >/dev/null 2>&1 || true
+  docker_cmd exec -u node tortuga-n8n n8n unpublish:workflow --id="$legacy_id" >/dev/null 2>&1 || true
 done
 
 for state_file in .state/workflows/*.sha256; do
@@ -57,9 +58,9 @@ for wf in workflows/*.json; do
 
   if [[ "$new_hash" != "$old_hash" ]]; then
     echo -e "  Importing ${CYAN}${fname}${RSET}..."
-    docker cp "$wf" "tortuga-n8n:/tmp/${fname}"
-    docker exec tortuga-n8n n8n import:workflow --input="/tmp/${fname}" >/dev/null
-    docker exec tortuga-n8n rm -f "/tmp/${fname}"
+    docker_cmd cp "$wf" "tortuga-n8n:/tmp/${fname}"
+    docker_cmd exec -u node tortuga-n8n n8n import:workflow --input="/tmp/${fname}" >/dev/null
+    docker_cmd exec -u node tortuga-n8n rm -f "/tmp/${fname}"
     echo "$new_hash" > ".state/workflows/${fname}.sha256"
     CHANGED=true
     echo -e "  ${LIME}✓ Imported ${fname}${RSET}"
@@ -77,12 +78,12 @@ ACTIVE_V2_IDS=(
   "tortugaV2IntelligenceLoop"
 )
 for wf_id in "${ACTIVE_V2_IDS[@]}"; do
-  docker exec tortuga-n8n n8n publish:workflow --id="$wf_id" >/dev/null 2>&1 || true
+  docker_cmd exec -u node tortuga-n8n n8n publish:workflow --id="$wf_id" >/dev/null 2>&1 || true
 done
 
 if [[ "$CHANGED" == "true" ]]; then
   echo -e "${CYAN}Restarting tortuga-n8n to activate updated v2 schedules & webhooks...${RSET}"
-  docker restart tortuga-n8n >/dev/null
+  docker_cmd restart tortuga-n8n >/dev/null
 fi
 
 echo -e "${LIME}✓ All 5 TorTuga v2 workflows synced & published!${RSET}"

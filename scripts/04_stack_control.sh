@@ -7,7 +7,7 @@
 #    By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█        #
 #                                                    ███████░░░░███████        #
 #    Created: 2026/12/08 11:32:48 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░       #
-#    Updated: 2026/12/12 18:39:21 by Mapache            ▒ ░██  ██░ ▒           #
+#    Updated: 2026/12/12 23:21:37 by Mapache            ▒ ░██  ██░ ▒           #
 #                                                          ██████              #
 #                                                                              #
 # **************************************************************************** #
@@ -18,18 +18,10 @@ source "$(dirname "$0")/lib_ui.sh"
 ACTION="${1:-status}"
 mkdir -p .state
 
-compose_cmd() {
-  if docker compose version >/dev/null 2>&1; then
-    docker compose "$@"
-  else
-    docker-compose "$@"
-  fi
-}
-
 check_container() {
   local name="$1"
   local state
-  state=$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null || echo "stopped")
+  state=$(docker_cmd inspect -f '{{.State.Status}}' "$name" 2>/dev/null || echo "stopped")
   if [[ "$state" == "running" ]]; then
     echo -e "  ${LIME}● ${name}${RSET} (running)"
   else
@@ -44,7 +36,7 @@ case "$ACTION" in
 
     NEED_UP=false
     for c in tortuga-n8n tortuga-satori tortuga-newsroom; do
-      if [[ "$(docker inspect -f '{{.State.Status}}' "$c" 2>/dev/null || echo "")" != "running" ]]; then
+      if [[ "$(docker_cmd inspect -f '{{.State.Status}}' "$c" 2>/dev/null || echo "")" != "running" ]]; then
         NEED_UP=true
       fi
     done
@@ -71,15 +63,14 @@ case "$ACTION" in
 
   panic)
     echo -e "${RED}🛑 PANIC TRIGGERED — Pausing remote Supabase pipeline & stopping all containers...${RSET}"
-    if [[ -f .env ]]; then
-      set -a && source .env && set +a
-      if [[ -n "${SUPABASE_URL:-}" && -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]]; then
-        curl -sS -X PATCH "${SUPABASE_URL%/}/rest/v1/system_state?id=eq.1" \
-          -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
-          -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
-          -H "Content-Type: application/json" \
-          -d '{"is_paused":true,"paused_reason":"Emergency make panic"}' >/dev/null || true
-      fi
+    SB_URL="$(get_env SUPABASE_URL)"
+    SB_KEY="$(get_env SUPABASE_SERVICE_ROLE_KEY)"
+    if [[ -n "$SB_URL" && -n "$SB_KEY" ]]; then
+      curl -sS -X PATCH "${SB_URL%/}/rest/v1/system_state?id=eq.1" \
+        -H "apikey: ${SB_KEY}" \
+        -H "Authorization: Bearer ${SB_KEY}" \
+        -H "Content-Type: application/json" \
+        -d '{"is_paused":true,"paused_reason":"Emergency make panic"}' >/dev/null || true
     fi
     compose_cmd down --remove-orphans
     echo -e "${RED}✓ Remote Kill-Switch ON and local/VPS containers halted.${RSET}"
@@ -91,11 +82,12 @@ case "$ACTION" in
     check_container tortuga-satori
     check_container tortuga-newsroom
     echo ""
-    docker stats --no-stream --format "  {{.Name}}: CPU {{.CPUPerc}} | RAM {{.MemUsage}}" \
+    docker_cmd stats --no-stream --format "  {{.Name}}: CPU {{.CPUPerc}} | RAM {{.MemUsage}}" \
       tortuga-n8n tortuga-satori tortuga-newsroom 2>/dev/null || true
     echo ""
     echo -n "  satori /health:   " && (curl -s --max-time 3 http://127.0.0.1:3001/health || echo "unreachable") && echo ""
-    PORT="${NEWSROOM_PORT:-8080}"
+    PORT="$(get_env NEWSROOM_PORT)"
+    PORT="${PORT:-8080}"
     echo -n "  newsroom /health: " && (curl -s --max-time 3 "http://127.0.0.1:${PORT}/health" || echo "unreachable") && echo ""
     ;;
 esac
