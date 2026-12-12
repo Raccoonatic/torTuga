@@ -16,6 +16,13 @@ services:
     volumes:
       - n8n_data:/home/node/.n8n
       - ./workflows:/home/node/workflows
+    mem_limit: 1024m
+    environment:
+      - NODE_OPTIONS=--max-old-space-size=768
+      - EXECUTIONS_DATA_SAVE_ON_SUCCESS=none
+      - EXECUTIONS_DATA_SAVE_ON_PROGRESS=false
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=48
   satori:
     build: ./satori
     container_name: tortuga-satori
@@ -24,6 +31,10 @@ services:
       - "3001:3000"
     volumes:
       - ./.assets/Brand/.png/Logo+Logotype.png:/app/assets/Logo+Logotype.png:ro
+    mem_limit: 512m
+    environment:
+    - NODE_OPTIONS=--max-old-space-size=384
+    - MALLOC_ARENA_MAX=2
 
   # Uncomment once CLOUDFLARE_TUNNEL_TOKEN and WEBHOOK_URL are set in .env:
   # cloudflared:

@@ -7,7 +7,7 @@
 #    By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█        #
 #                                                    ███████░░░░███████        #
 #    Created: 2026/12/01 14:13:13 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░       #
-#    Updated: 2026/12/01 23:09:22 by Mapache            ▒ ░██  ██░ ▒           #
+#    Updated: 2026/12/12 13:30:42 by Mapache            ▒ ░██  ██░ ▒           #
 #                                                          ██████              #
 #                                                                              #
 # **************************************************************************** #
@@ -103,7 +103,8 @@ mod_git() {
     print_header "GIT STAGE, COMMIT & PUSH"
     cd "$REPO_ROOT" || abort_step "cd $REPO_ROOT" 1
 
-    run_step "git add *" git add '*'
+    run_step "git add *" git add .
+	git restore --staged .env
     run_step "git status" git status
 
     trap handle_sigint SIGINT
