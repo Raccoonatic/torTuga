@@ -15,7 +15,12 @@
 set -euo pipefail
 source "$(dirname "$0")/lib_ui.sh"
 
-set -a && source .env && set +a
+while IFS= read -r line || [[ -n "$line" ]]; do
+  [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
+  key="${line%%=*}"
+  val="${line#*=}"
+  [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && export "${key}=${val}"
+done < .env
 
 SB_URL="${SUPABASE_URL%/}"
 SB_KEY="${SUPABASE_SERVICE_ROLE_KEY}"
