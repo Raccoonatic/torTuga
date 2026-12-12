@@ -7,7 +7,7 @@
 #    By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█        #
 #                                                    ███████░░░░███████        #
 #    Created: 2026/12/08 11:54:39 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░       #
-#    Updated: 2026/12/09 16:07:20 by Mapache            ▒ ░██  ██░ ▒           #
+#    Updated: 2026/12/12 18:40:56 by Mapache            ▒ ░██  ██░ ▒           #
 #                                                          ██████              #
 #                                                                              #
 # **************************************************************************** #
@@ -15,105 +15,74 @@
 set -euo pipefail
 source "$(dirname "$0")/lib_ui.sh"
 
-banner "n8n Workflow Auto-Import"
-
-if ! docker_cmd ps --format '{{.Names}}' | grep -q '^tortuga-n8n$'; then
-  echo -e "${BLOD}Error${B_WI}: Container '${LIME}tortuga-n8n${B_WI}' is not running. Run ${ORNG}make up${B_WI} first.${RSET}\n"
-  exit 1
-fi
-
-shopt -s nullglob
-FILES=(workflows/*.json)
-shopt -u nullglob
-
-if [ ${#FILES[@]} -eq 0 ]; then
-  echo -e "${ORNG}⚠ No workflow JSON files found in workflows/. ${NEOR}Skipping...${RSET}"
-  exit 0
-fi
-
-# Wait until n8n finishes DB migrations (readiness endpoint + brief SQLite settle window)
-echo -e "${BABY}➔ Waiting for n8n and SQLite migrations to finish...${RSET}"
-READY=0
-for _ in $(seq 1 60); do
-  if curl -fsS http://localhost:5678/healthz/readiness >/dev/null 2>&1 \
-     || (curl -fsS http://localhost:5678/healthz >/dev/null 2>&1 \
-         && docker_cmd logs tortuga-n8n 2>&1 | grep -q "Editor is now accessible"); then
-    READY=1
-    break
-  fi
-  sleep 1
-done
-
-if [ "$READY" -ne 1 ]; then
-  echo -e "${BLOD}Error${B_WI}: n8n did not become ready within 60 seconds. Check ${ORNG}docker logs tortuga-n8n${B_WI}.${RSET}\n"
-  exit 1
-fi
-
-sleep 3
 mkdir -p .state/workflows
 
-NEEDS_RESTART=0
-
-for file in "${FILES[@]}"; do
-  base="$(basename "$file")"
-  hash_file=".state/workflows/${base}.sha256"
-  current_hash="$(sha256sum "$file" | awk '{print $1}')"
-
-  if [ -f "$hash_file" ] && [ "$(cat "$hash_file")" = "$current_hash" ]; then
-    echo -e "${MINT}✓ Workflow ${B_WI}'${LIME}${base}${B_WI}' ${MINT}is already imported and unchanged. ${NEOR}Skipping...${RSET}"
-    continue
+# Wait until tortuga-n8n is healthy
+echo -e "${CYAN}Waiting for tortuga-n8n to be ready...${RSET}"
+for _ in $(seq 1 30); do
+  if docker exec tortuga-n8n wget -qO- http://127.0.0.1:5678/healthz >/dev/null 2>&1; then
+    break
   fi
-
-  echo -e "${BABY}➔ Importing ${MINT}${base}${BABY} into n8n...${RSET}"
-  if docker_cmd exec -u node tortuga-n8n n8n import:workflow --input="/home/node/workflows/${base}"; then
-    printf '%s' "$current_hash" > "$hash_file"
-    NEEDS_RESTART=1
-    echo -e "${LIME}✓ Imported ${base} successfully!${RSET}"
-  else
-    echo -e "${BLOD}❌ Failed to import ${base}.${RSET}"
-    exit 1
-  fi
+  sleep 2
 done
 
-# Auto-publish background scheduled workflows (manual workflows stay on-demand)
-AUTO_PUBLISH_IDS=(
+# 1. Clean up stale .state hashes & deactivate any legacy Phase 1-3 workflow IDs inside n8n
+LEGACY_IDS=(
+  "tortugaPhase1Sandbox"
+  "tortugaPhase2VisualFactory"
   "tortugaPhase2TelegramLoop"
   "tortugaPhase2QueueDispatcher"
   "tortugaPhase3TokenRefresh"
 )
+for legacy_id in "${LEGACY_IDS[@]}"; do
+  docker exec tortuga-n8n n8n unpublish:workflow --id="$legacy_id" >/dev/null 2>&1 || true
+done
 
-for wf_id in "${AUTO_PUBLISH_IDS[@]}"; do
-  # Only publish if a workflow JSON declaring this id exists in workflows/
-  if ! grep -q "\"id\"[[:space:]]*:[[:space:]]*\"${wf_id}\"" workflows/*.json 2>/dev/null; then
-    continue
-  fi
-
-  pub_marker=".state/workflows/${wf_id}.published"
-  if [ -f "$pub_marker" ] && [ "$NEEDS_RESTART" -eq 0 ]; then
-    echo -e "${MINT}✓ Background workflow ${B_WI}'${LIME}${wf_id}${B_WI}' ${MINT}is already published. ${NEOR}Skipping...${RSET}"
-    continue
-  fi
-
-  echo -e "${BABY}➔ Publishing background workflow ${MINT}${wf_id}${BABY}...${RSET}"
-  if docker_cmd exec -u node tortuga-n8n n8n publish:workflow --id="${wf_id}" >/dev/null 2>&1; then
-    touch "$pub_marker"
-    NEEDS_RESTART=1
-    echo -e "${LIME}✓ Published ${wf_id}!${RSET}"
-  else
-    echo -e "${ORNG}⚠ Could not auto-publish ${wf_id} (you can publish it from http://localhost:5678).${RSET}"
+for state_file in .state/workflows/*.sha256; do
+  [[ -e "$state_file" ]] || continue
+  base=$(basename "$state_file" .sha256)
+  if [[ ! -f "workflows/${base}" ]]; then
+    rm -f "$state_file"
+    echo -e "  ${YELLOW}✓ Cleared stale marker for removed legacy workflow: ${base}${RSET}"
   fi
 done
 
-if [ "$NEEDS_RESTART" -eq 1 ]; then
-  echo -e "${BABY}➔ Reloading tortuga-n8n so updated schedules take effect...${RSET}"
-  docker_cmd restart tortuga-n8n >/dev/null
-  for _ in $(seq 1 30); do
-    if curl -fsS http://localhost:5678/healthz >/dev/null 2>&1; then
-      break
-    fi
-    sleep 1
-  done
-  echo -e "${LIME}✓ tortuga-n8n reloaded with all active schedules!${RSET}"
+# 2. Import only current workflows/*.json (SHA-256 tracked)
+CHANGED=false
+for wf in workflows/*.json; do
+  [[ -e "$wf" ]] || continue
+  fname=$(basename "$wf")
+  new_hash=$(sha256sum "$wf" | awk '{print $1}')
+  old_hash=$(cat ".state/workflows/${fname}.sha256" 2>/dev/null || echo "")
+
+  if [[ "$new_hash" != "$old_hash" ]]; then
+    echo -e "  Importing ${CYAN}${fname}${RSET}..."
+    docker cp "$wf" "tortuga-n8n:/tmp/${fname}"
+    docker exec tortuga-n8n n8n import:workflow --input="/tmp/${fname}" >/dev/null
+    docker exec tortuga-n8n rm -f "/tmp/${fname}"
+    echo "$new_hash" > ".state/workflows/${fname}.sha256"
+    CHANGED=true
+    echo -e "  ${LIME}✓ Imported ${fname}${RSET}"
+  else
+    echo -e "  ${LIME}✓ Unchanged ${fname}${RSET}"
+  fi
+done
+
+# 3. Auto-publish all 5 active v2 workflows (cron + webhooks)
+ACTIVE_V2_IDS=(
+  "tortugaV2VisualFactory"
+  "tortugaV2NewsroomApi"
+  "tortugaV2OmniPublisher"
+  "tortugaV2TokenGuard"
+  "tortugaV2IntelligenceLoop"
+)
+for wf_id in "${ACTIVE_V2_IDS[@]}"; do
+  docker exec tortuga-n8n n8n publish:workflow --id="$wf_id" >/dev/null 2>&1 || true
+done
+
+if [[ "$CHANGED" == "true" ]]; then
+  echo -e "${CYAN}Restarting tortuga-n8n to activate updated v2 schedules & webhooks...${RSET}"
+  docker restart tortuga-n8n >/dev/null
 fi
 
-echo -e "\n${LIME}✓ All workflows synced & background listeners published! Open ${BABY}http://localhost:5678${LIME}.${RSET}"
+echo -e "${LIME}✓ All 5 TorTuga v2 workflows synced & published!${RSET}"

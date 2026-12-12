@@ -1,0 +1,225 @@
+<!-- ********************************************************************** -->
+<!--                                                                        -->
+<!--                                                 ▒▓              ▓▒     -->
+<!-- index.html                                     ▒▒ ▓▓▓        ▓▓▓ ▒▒    -->
+<!--                                                ▒▒▒░░▒▒░▓░░▓░▒▒░░▒▒▒    -->
+<!-- By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█     -->
+<!--                                                 ███████░░░░███████     -->
+<!-- Created: 2026/12/12 18:17:41 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░    -->
+<!-- Updated: 2026/12/12 18:18:02 by Mapache            ▒ ░██  ██░ ▒        -->
+<!--                                                       ██████           -->
+<!--                                                                        -->
+<!-- ********************************************************************** -->
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TorTuga Newsroom — Private Control Panel</title>
+  <meta name="theme-color" content="#00FF8C" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" href="/assets/Tuga_main.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@800&family=IBM+Plex+Mono:wght@500;700&family=IBM+Plex+Sans:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="/config.js"></script>
+</head>
+<body>
+  <!-- LOGIN GATE -->
+  <section id="authScreen" class="auth-screen">
+    <form id="loginForm" class="auth-card">
+      <img src="/assets/Logo+Logotype.png" alt="A TorTuga Demente" class="auth-logo" />
+      <h1 class="auth-title">Private Newsroom Control</h1>
+      <p class="auth-sub">Restricted to authorized TorTuga editors. Sign in with your allowlisted credentials.</p>
+      <div class="field">
+        <label for="loginEmail">Email</label>
+        <input id="loginEmail" type="email" required autocomplete="email" placeholder="editor@tortuga" />
+      </div>
+      <div class="field">
+        <label for="loginPassword">Password</label>
+        <input id="loginPassword" type="password" required autocomplete="current-password" placeholder="••••••••" />
+      </div>
+      <div id="authError" class="mono" style="color: var(--danger); font-size: 0.78rem;"></div>
+      <button type="submit" id="loginSubmitBtn" class="btn btn-mint">Enter Newsroom →</button>
+    </form>
+  </section>
+
+  <!-- AUTHENTICATED APP -->
+  <div id="appShell" class="hidden">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <img src="/assets/Logo+Logotype.png" alt="TorTuga Newsroom" />
+        <span class="brand-badge">NEWSROOM v2</span>
+      </div>
+      <div class="topbar-controls">
+        <button type="button" id="triggerFactoryBtn" class="btn btn-mint">⚡ Generate Batch (2)</button>
+        <button type="button" id="killSwitchBtn" class="btn kill-btn active">● SYSTEM ACTIVE</button>
+        <button type="button" id="refreshAllBtn" class="btn">↻ Refresh</button>
+        <span id="adminEmailBadge" class="mono" style="font-size: 0.72rem; color: var(--muted);"></span>
+        <button type="button" id="logoutBtn" class="btn btn-sm">Sign Out</button>
+      </div>
+    </header>
+
+    <nav class="tabs" id="tabBar">
+      <button class="tab-btn active" data-tab="drafts">Pending Drafts <span id="cntDrafts" class="pill-count">0</span></button>
+      <button class="tab-btn" data-tab="backlog">Unpublished Backlog <span id="cntBacklog" class="pill-count">0</span></button>
+      <button class="tab-btn" data-tab="studio">+ Manual Studio</button>
+      <button class="tab-btn" data-tab="queue">Queue & Published <span id="cntQueue" class="pill-count">0</span></button>
+      <button class="tab-btn" data-tab="metrics">Server & Accounts</button>
+      <button class="tab-btn" data-tab="brain">Intelligence & Access</button>
+    </nav>
+
+    <main class="workspace">
+      <!-- TAB 1: PENDING DRAFTS -->
+      <section id="tab-drafts" class="tab-pane">
+        <div class="section-head">
+          <h2>Pending Approval Queue</h2>
+          <span class="mono" style="font-size: 0.76rem; color: var(--muted);">Auto-runs 2×/day (05:30 & 13:30 Lisbon, 2 drafts each = 4/day)</span>
+        </div>
+        <div id="draftsGrid" class="cards-grid"></div>
+      </section>
+
+      <!-- TAB 2: UNPUBLISHED BACKLOG RESCUE -->
+      <section id="tab-backlog" class="tab-pane hidden">
+        <div class="section-head">
+          <h2>Unpublished Database Backlog</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" id="queueAllBacklogBtn" class="btn btn-cyan">Queue All Approved</button>
+          </div>
+        </div>
+        <p style="color: var(--muted); font-size: 0.88rem; margin-bottom: 16px;">
+          Every draft already in Supabase without a published edition number. Review, edit, or push straight into the omni-channel publishing queue.
+        </p>
+        <div id="backlogGrid" class="cards-grid"></div>
+      </section>
+
+      <!-- TAB 3: MANUAL STUDIO (/create) -->
+      <section id="tab-studio" class="tab-pane hidden">
+        <div class="section-head">
+          <h2>Manual Satire Studio</h2>
+        </div>
+        <form id="manualCreateForm" class="panel" style="max-width: 720px; display: flex; flex-direction: column; gap: 14px;">
+          <div class="field">
+            <label for="studioPrompt">News URL or Satirical Prompt / Joke Idea</label>
+            <textarea id="studioPrompt" required placeholder="Paste any news article URL (scraped via Jina) OR write a custom comedic premise / brand promo..."></textarea>
+          </div>
+          <div class="two-col">
+            <div class="field">
+              <label for="studioCategory">Category Override (Optional)</label>
+              <select id="studioCategory">
+                <option value="">Auto-detect by Writers' Room</option>
+                <option value="Nacionais">Nacionais</option>
+                <option value="Política">Política</option>
+                <option value="Internacionais">Internacionais</option>
+                <option value="Gente">Gente</option>
+                <option value="Desporto">Desporto</option>
+                <option value="Espetáculo">Espetáculo</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="studioPriority">Queue Priority</label>
+              <select id="studioPriority">
+                <option value="true">High Priority (Front of Queue)</option>
+                <option value="false">Normal Schedule</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:flex; gap:10px; align-items:center;">
+            <button type="submit" id="studioSubmitBtn" class="btn btn-mint">Generate Draft Card →</button>
+            <span id="studioStatus" class="mono" style="font-size: 0.76rem; color: var(--muted);"></span>
+          </div>
+        </form>
+      </section>
+
+      <!-- TAB 4: PUBLISHING QUEUE & PUBLISHED HISTORY -->
+      <section id="tab-queue" class="tab-pane hidden">
+        <div class="section-head">
+          <h2>Publishing Queue & History</h2>
+          <span id="nextEditionLabel" class="mono" style="font-size: 0.8rem; color: var(--mint);"></span>
+        </div>
+        <h3 class="mono" style="font-size: 0.82rem; color: var(--cyan); margin-bottom: 10px; text-transform: uppercase;">Scheduled & Active Queue</h3>
+        <div id="activeQueueList" class="queue-list" style="margin-bottom: 28px;"></div>
+        <h3 class="mono" style="font-size: 0.82rem; color: var(--mint); margin-bottom: 10px; text-transform: uppercase;">Recently Published Editions</h3>
+        <div id="publishedList" class="queue-list"></div>
+      </section>
+
+      <!-- TAB 5: SERVER, DATABASE RING CHARTS & LINKED ACCOUNTS -->
+      <section id="tab-metrics" class="tab-pane hidden">
+        <div class="section-head">
+          <h2>Infrastructure & Database Capacity</h2>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <span id="servicePills" class="mono" style="font-size: 0.74rem;"></span>
+            <button type="button" id="harvestMetricsBtn" class="btn btn-cyan btn-sm">↻ Sync Account Metrics</button>
+          </div>
+        </div>
+        <div id="ringsGrid" class="rings-grid"></div>
+
+        <div class="section-head" style="margin-top: 12px;">
+          <h2>Linked Social Accounts</h2>
+        </div>package.json
+        <div id="accountsGrid" class="accounts-grid"></div>
+      </section>
+
+      <!-- TAB 6: PHASE 4 INTELLIGENCE, PLAYBOOK & ACCESS CONTROL -->
+      <section id="tab-brain" class="tab-pane hidden">
+        <div class="section-head">
+          <h2>Phase 4 Self-Learning & Editorial Playbook</h2>
+          <button type="button" id="runReflexionBtn" class="btn btn-warn btn-sm">🧠 Run Reflexion Now</button>
+        </div>
+
+        <div id="proposalsWrap" style="margin-bottom: 22px;"></div>
+
+        <div class="two-col" style="margin-bottom: 24px;">
+          <div class="panel">
+            <h3 class="mono" style="font-size: 0.85rem; color: var(--mint); margin-bottom: 10px;">ACTIVE EDITORIAL PLAYBOOK <span id="playbookVer"></span></h3>
+            <textarea id="playbookEditor" style="min-height: 260px; font-family: 'IBM Plex Mono', monospace; font-size: 0.8rem;"></textarea>
+            <div style="margin-top: 10px; display:flex; justify-content:flex-end;">
+              <button type="button" id="savePlaybookBtn" class="btn btn-mint btn-sm">Save New Playbook Version</button>
+            </div>
+          </div>
+
+          <div class="panel" style="--panel-accent: var(--purple);">
+            <h3 class="mono" style="font-size: 0.85rem; color: var(--purple); margin-bottom: 10px;">HALL OF FAME vs HALL OF SHAME</h3>
+            <div id="hofHosWrap" style="display:flex; flex-direction:column; gap:10px; font-size:0.84rem;"></div>
+          </div>
+        </div>
+
+        <div class="panel" style="--panel-accent: var(--cyan); max-width: 720px;">
+          <h3 class="mono" style="font-size: 0.85rem; color: var(--cyan); margin-bottom: 10px;">AUTHORIZED NEWSROOM ACCESS (ALLOWLIST)</h3>
+          <div id="adminUsersList" style="display:flex; flex-direction:column; gap:8px; margin-bottom:14px;"></div>
+          <form id="inviteUserForm" style="display:grid; grid-template-columns: 1fr 1fr auto; gap:8px;">
+            <input id="inviteEmail" type="email" required placeholder="collaborator@email.com" />
+            <input id="invitePassword" type="password" required minlength="8" placeholder="Temp password (8+ chars)" />
+            <button type="submit" class="btn btn-cyan btn-sm">Grant Access</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- EDIT HEADLINE MODAL -->
+  <div id="editModal" class="modal-backdrop hidden">
+    <form id="editHeadlineForm" class="modal-box">
+      <h3 class="mono" style="color: var(--mint);">✏️ EDIT HEADLINE & LIVE RE-RENDER</h3>
+      <p style="font-size: 0.82rem; color: var(--muted);">
+        Re-renders the 1080×1350 card directly over the saved raw artwork (zero AI image cost) and logs the diff for Phase 4 learning.
+      </p>
+      <input type="hidden" id="editDraftId" />
+      <div class="field">
+        <label for="editHeadlineInput">New Portuguese Headline (max ~15 words)</label>
+        <textarea id="editHeadlineInput" required style="min-height: 82px;"></textarea>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button type="button" id="cancelEditBtn" class="btn btn-sm">Cancel</button>
+        <button type="submit" id="saveEditBtn" class="btn btn-mint btn-sm">Re-Render Card →</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

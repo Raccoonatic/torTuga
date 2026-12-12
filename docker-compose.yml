@@ -3,45 +3,73 @@ services:
     image: docker.io/n8nio/n8n:latest
     container_name: tortuga-n8n
     restart: unless-stopped
+    mem_limit: 1024m
+    memswap_limit: 1280m
     ports:
-      - "5678:5678"
+      - "127.0.0.1:5678:5678"
     env_file:
       - .env
     environment:
       - N8N_HOST=0.0.0.0
       - N8N_PORT=5678
       - N8N_PROTOCOL=http
+      - N8N_TRUST_PROXY=true
       - N8N_SECURE_COOKIE=false
+      - GENERIC_TIMEZONE=Europe/Lisbon
+      - TZ=Europe/Lisbon
+      - NODE_OPTIONS=--max-old-space-size=768
+      - EXECUTIONS_DATA_SAVE_ON_SUCCESS=none
+      - EXECUTIONS_DATA_SAVE_ON_ERROR=all
+      - EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=true
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=72
+      - EXECUTIONS_DATA_PRUNE_MAX_COUNT=200
       - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
     volumes:
       - n8n_data:/home/node/.n8n
-      - ./workflows:/home/node/workflows
-    mem_limit: 1024m
-    environment:
-      - NODE_OPTIONS=--max-old-space-size=768
-      - EXECUTIONS_DATA_SAVE_ON_SUCCESS=none
-      - EXECUTIONS_DATA_SAVE_ON_PROGRESS=false
-      - EXECUTIONS_DATA_PRUNE=true
-      - EXECUTIONS_DATA_MAX_AGE=48
+    depends_on:
+      - satori
+
   satori:
-    build: ./satori
+    build:
+      context: ./satori
+      dockerfile: Dockerfile
     container_name: tortuga-satori
     restart: unless-stopped
-    ports:
-      - "3001:3000"
-    volumes:
-      - ./.assets/Brand/.png/Logo+Logotype.png:/app/assets/Logo+Logotype.png:ro
     mem_limit: 512m
+    memswap_limit: 640m
+    ports:
+      - "127.0.0.1:3001:3000"
     environment:
-    - NODE_OPTIONS=--max-old-space-size=384
-    - MALLOC_ARENA_MAX=2
+      - PORT=3000
+      - NODE_OPTIONS=--max-old-space-size=384
+      - MALLOC_ARENA_MAX=2
+    volumes:
+      - ./.assets/Brand/.png:/app/assets:ro
 
-  # Uncomment once CLOUDFLARE_TUNNEL_TOKEN and WEBHOOK_URL are set in .env:
-  # cloudflared:
-  #   image: cloudflare/cloudflared:latest
-  #   container_name: tortuga-tunnel
-  #   restart: unless-stopped
-  #   command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+  newsroom:
+    build:
+      context: ./newsroom
+      dockerfile: Dockerfile
+    container_name: tortuga-newsroom
+    restart: unless-stopped
+    mem_limit: 128m
+    memswap_limit: 192m
+    ports:
+      - "${NEWSROOM_PORT:-8080}:8080"
+    env_file:
+      - .env
+    environment:
+      - PORT=8080
+      - N8N_INTERNAL_URL=http://n8n:5678
+      - SATORI_INTERNAL_URL=http://satori:3000
+      - NODE_OPTIONS=--max-old-space-size=96
+    volumes:
+      - ./.assets/Brand/.png:/app/public/assets:ro
+      - /:/hostfs:ro
+    depends_on:
+      - n8n
+      - satori
 
 volumes:
   n8n_data:

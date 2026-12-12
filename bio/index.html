@@ -648,6 +648,30 @@
       color: var(--muted);
     }
 
+		/* Center card cleanly when searching by Edition #ID, ?ed=XXXX, or 1-post category */
+    .grid.single-result {
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+    .grid.single-result .card {
+      width: 100%;
+      max-width: 480px;
+      margin: 0 auto;
+    }
+    .post-body {
+      white-space: pre-line;
+      line-height: 1.62;
+    }
+    .post-hashtags {
+      font-family: 'IBM Plex Mono', monospace;
+      font-size: 0.75rem;
+      color: var(--mint);
+      opacity: 0.88;
+      letter-spacing: 0.03em;
+      word-break: break-word;
+    }
+
     /* =========================================================================
        FOOTER — COPYRIGHT LEFT + Logo+Logotype.png RIGHT AT 85% OPACITY
        ========================================================================= */
@@ -684,7 +708,7 @@
   <!-- TOP BAND: ONLY ELEMENT WITH DARKER-MINT STEPPED-FRET ACCENT -->
   <div class="ticker-wrap">
     <div class="ticker-track">
-      🐢 ÚLTIMA HORA: RENDA MÉDIA DE UM T1 EM LISBOA: 2 RINS E MEIO • SEGUNDOS SEM GREVE NA CP: 0 • JORNALISMO À VELOCIDADE DE UM RÉPTIL SEM JUÍZO • PREVISÃO DO TEMPO: CHUVA DE COMUNICADOS DE IMPRENSA • @TORTUGADEMENTE 🐢
+      🐢 ÚLTIMA HORA: • RENDA MÉDIA DE UM T1 EM LISBOA: 2 RINS E MEIO • SEGUNDOS SEM GREVE NA CP: 0 • JORNALISMO À VELOCIDADE DE UM RÉPTIL SEM JUÍZO • PREVISÃO DO TEMPO: CHUVA E SOL • @TORTUGADEMENTE 🐢
     </div>
   </div>
 
@@ -959,6 +983,15 @@
     function buildCardHtml(p) {
       const cat = CAT_MAP[p.category] || { color: '#00FF8C', ink: '#09090B' };
       const edition = '#' + String(p.edition_number || 1).padStart(4, '0');
+      const headline = p.headline || p.ai_headline || '';
+      const bodyText = (p.full_article_body || p.lead_paragraph || '').trim();
+      const rawTags = Array.isArray(p.hashtags) ? p.hashtags.filter(Boolean) : [];
+      const allTags = rawTags.length
+        ? [...new Set([...rawTags.map(t => (t.startsWith('#') ? t : '#' + t)), '#tortugademente', '#news', '#noticias'])]
+        : [];
+      const tagsHtml = allTags.length
+        ? `<div class="post-hashtags">${esc(allTags.join(' '))}</div>`
+        : '';
       const src = resolveSourceLink(p);
 
       const actionBtn = src.internal
@@ -969,7 +1002,7 @@
         <article class="card" style="--cat-color: ${cat.color}; --cat-ink: ${cat.ink};">
           ${p.card_image_url ? `
             <div class="card-media">
-              <img src="${esc(p.card_image_url)}" alt="${esc(p.headline)}" loading="lazy" />
+              <img src="${esc(p.card_image_url)}" alt="${esc(headline)}" loading="lazy" />
             </div>
           ` : ''}
           <div class="card-halftone-strip" aria-hidden="true"></div>
@@ -978,8 +1011,9 @@
               <span class="cat-pill">${esc(p.category)}</span>
               <span class="edition-id">${edition}</span>
             </div>
-            <h2 class="card-headline">${esc(p.headline)}</h2>
-            <p class="card-lead">${esc(p.lead_paragraph)}</p>
+            <h2 class="card-headline">${esc(headline)}</h2>
+            <p class="card-lead post-body">${esc(bodyText)}</p>
+            ${tagsHtml}
             <div class="card-actions">
               ${actionBtn}
             </div>
@@ -1032,6 +1066,7 @@
       feedEl.classList.remove('hidden');
 
       if (!postsLoaded) {
+        feedEl.classList.remove('single-result');
         feedEl.innerHTML = `<div class="status-box" style="grid-column: 1 / -1;">A carregar arquivo da redação...</div>`;
         return;
       }
@@ -1041,10 +1076,12 @@
         : allPosts.filter(p => p.category === activeView);
 
       if (filtered.length === 0) {
+        feedEl.classList.remove('single-result');
         feedEl.innerHTML = `<div class="status-box" style="grid-column: 1 / -1;">Ainda não há edições publicadas nesta categoria.</div>`;
         return;
       }
 
+      feedEl.classList.toggle('single-result', filtered.length === 1);
       feedEl.innerHTML = filtered.map(buildCardHtml).join('');
     }
 
@@ -1056,6 +1093,7 @@
 
       if (!cleaned) {
         wrap.classList.add('hidden');
+        grid.classList.remove('single-result');
         grid.innerHTML = '';
         return;
       }
@@ -1069,17 +1107,19 @@
       } else {
         const q = cleaned.toLowerCase();
         matches = allPosts.filter(p =>
-          String(p.headline || '').toLowerCase().includes(q) ||
+          String(p.headline || p.ai_headline || '').toLowerCase().includes(q) ||
           String(p.category || '').toLowerCase().includes(q)
         );
       }
 
       wrap.classList.remove('hidden');
       if (matches.length === 0) {
+        grid.classList.remove('single-result');
         const formatted = !Number.isNaN(numericId) ? '#' + String(numericId).padStart(4, '0') : cleaned;
         label.textContent = `Nenhuma edição encontrada para "${formatted}".`;
         grid.innerHTML = `<div class="status-box" style="grid-column: 1 / -1;">A edição ${esc(formatted)} ainda não saiu da redação (ou o estagiário comeu o papel).</div>`;
       } else {
+        grid.classList.toggle('single-result', matches.length === 1);
         label.textContent = matches.length === 1
           ? `Edição encontrada:`
           : `${matches.length} edições encontradas:`;
