@@ -6,7 +6,7 @@
 --   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       --
 --                                                   ███████░░░░███████       --
 --   Created: 2026/12/12 17:40:18 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      --
---   Updated: 2026/12/12 18:14:40 by Mapache            ▒ ░██  ██░ ▒          --
+--   Updated: 2026/12/12 19:37:37 by Mapache            ▒ ░██  ██░ ▒          --
 --                                                         ██████             --
 --                                                                            --
 -- ************************************************************************** --
@@ -72,6 +72,10 @@ ALTER TABLE drafts
   ADD COLUMN IF NOT EXISTS tiktok_status TEXT,
   ADD COLUMN IF NOT EXISTS virality_score DOUBLE PRECISION DEFAULT 0,
   ADD COLUMN IF NOT EXISTS embedding vector(1536);
+
+-- Upgrade legacy 768-dim column from 01_init_schema.sql to 1536-dim for OpenRouter embeddings
+ALTER TABLE drafts
+  ALTER COLUMN embedding TYPE vector(1536) USING NULL;
 
 -- Backfill original headline & web body for existing unpublished/published drafts
 UPDATE drafts

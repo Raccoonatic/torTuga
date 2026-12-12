@@ -7,7 +7,7 @@
 #    By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█        #
 #                                                    ███████░░░░███████        #
 #    Created: 2026/12/08 11:31:29 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░       #
-#    Updated: 2026/12/08 11:38:56 by Mapache            ▒ ░██  ██░ ▒           #
+#    Updated: 2026/12/12 19:37:08 by Mapache            ▒ ░██  ██░ ▒           #
 #                                                          ██████              #
 #                                                                              #
 # **************************************************************************** #
@@ -26,6 +26,11 @@ BLOD='\033[1;38;2;255;0;0m'
 LIME='\033[1;38;2;0;255;0m'
 B_WI='\033[1;37m'
 RSET='\033[0m'
+
+# Aliases for v2 scripts
+CYAN="$BABY"
+YELLOW="$YELL"
+RED="$BLOD"
 
 ENV_FILE=".env"
 
