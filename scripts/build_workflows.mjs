@@ -132,17 +132,34 @@ function parseJson(raw) {
   }
 }
 
-async function orChat(http, { model, system, user, temperature = 0.7, maxTokens = 1600 }) {
+async function orChat(http, { model, system, user, temperature = 0.7, maxTokens = 3000, effort = 'low' }) {
+  const isClaude5 = /^anthropic\/claude-[a-z-]+-5/i.test(String(model || ''));
+  const reqBody = {
+    model,
+    max_tokens: Math.max(Number(maxTokens || 3000), 1500),
+    messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: user }]
+  };
+  if (isClaude5) {
+    reqBody.reasoning = { effort, exclude: true };
+  } else if (temperature !== undefined) {
+    reqBody.temperature = temperature;
+  }
+
   const r = await http.httpRequest({
     method: 'POST', url: 'https://openrouter.ai/api/v1/chat/completions',
     headers: { Authorization: 'Bearer ' + OR_KEY, 'Content-Type': 'application/json', 'HTTP-Referer': SITE_URL, 'X-Title': 'A TorTuga Demente' },
-    body: { model, temperature, max_tokens: maxTokens, messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: user }] },
+    body: reqBody,
     json: true
   });
+  if (r?.error) throw new Error('OpenRouter error (' + model + '): ' + (r.error.message || JSON.stringify(r.error)));
   const c = r?.choices?.[0]?.message?.content;
-  if (typeof c === 'string') return c;
-  if (Array.isArray(c)) return c.map(p => p?.text || '').join('\\n');
-  throw new Error('Empty OpenRouter response from ' + model);
+  if (typeof c === 'string' && c.trim()) return c;
+  if (Array.isArray(c)) {
+    const joined = c.map(p => p?.text || '').join('\\n').trim();
+    if (joined) return joined;
+  }
+  const fr = r?.choices?.[0]?.finish_reason || 'unknown';
+  throw new Error('Empty OpenRouter response from ' + model + ' (finish_reason=' + fr + '): ' + JSON.stringify(r).slice(0, 400));
 }
 
 async function orEmbed(http, text) {
@@ -659,7 +676,7 @@ try {
     stageIdx = 1;
     await setJob(this.helpers, jobId, 1, 'Crafting fresh visual concept for existing text...');
     const vp = parseJson(await orChat(this.helpers, {
-      model: M_UTIL, temperature: 0.9, maxTokens: 400,
+      model: M_UTIL, maxTokens: 1500, effort: 'low',
       system: 'Create a brand-new editorial satirical illustration prompt in English. Return JSON only.',
       user: 'Headline: ' + headline + '\\nOld prompt (do something visually different): ' + imgPrompt + '\\nJSON: {"image_prompt":"English 4:5 portrait satirical editorial illustration, clean bottom negative space, zero text"}'
     }));
