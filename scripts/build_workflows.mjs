@@ -153,11 +153,18 @@ async function orEmbed(http, text) {
   }
 }
 
+function errMsg(err) {
+  const d = err?.response?.data || err?.cause?.response?.data || err?.description;
+  if (d) return typeof d === 'string' ? d : JSON.stringify(d);
+  return err?.message || String(err);
+}
+
 async function orGenerateImage(http, prompt) {
   const models = [MODEL_IMAGE, MODEL_IMAGE_FB].filter(Boolean);
   let lastErr = null;
   for (const m of models) {
     try {
+      const isFlux = m.startsWith('black-forest-labs/');
       const resp = await http.httpRequest({
         method: 'POST',
         url: 'https://openrouter.ai/api/v1/chat/completions',
@@ -169,7 +176,7 @@ async function orGenerateImage(http, prompt) {
         },
         body: {
           model: m,
-          modalities: ['image', 'text'],
+          modalities: isFlux ? ['image'] : ['image', 'text'],
           image_config: { aspect_ratio: '4:5', image_size: '1K' },
           messages: [{ role: 'user', content: prompt }]
         },
@@ -562,7 +569,8 @@ Se estiver bom, devolve {"status":"PASS"}. Se precisares de afinar a manchete ou
       source_url: src.source_url,
       source_outlet: src.source_outlet,
       original_title: src.original_title,
-      raw_summary: articleText.slice(0, 1500),
+      scraped_markdown: articleText.slice(0, 3000),
+      region_focus: regionFocus,
       status: 'drafted'
     }
   });
@@ -573,6 +581,8 @@ Se estiver bom, devolve {"status":"PASS"}. Se precisares de afinar a manchete ou
     body: {
       article_id: savedArticle.id,
       category,
+      fact_sheet: factSheet || {},
+      pitched_angles: [draft.headline],
       ai_headline: draft.headline,
       ai_original_headline: draft.headline,
       lead_paragraph: draft.full_article_body,
@@ -667,6 +677,7 @@ const wf01 = makeWorkflow({
 const wf02CreateCode = `
 ${SHARED_LIB}
 
+try {
 const req = $input.first()?.json || {};
 assertWebhookAuth(req.headers);
 const body = req.body || req;
@@ -735,7 +746,8 @@ const [savedArticle] = await sbRest(this.helpers, 'articles', {
     source_url: isUrl ? rawPrompt : ('manual://' + Date.now()),
     source_outlet: sourceOutlet,
     original_title: rawPrompt.slice(0, 200),
-    raw_summary: scrapedText.slice(0, 1500),
+    scraped_markdown: scrapedText.slice(0, 3000),
+    region_focus: 'PT',
     status: 'drafted'
   }
 });
@@ -745,6 +757,9 @@ const [savedDraft] = await sbRest(this.helpers, 'drafts', {
   body: {
     article_id: savedArticle.id,
     category: finalCat,
+    region_focus: 'PT',
+    fact_sheet: { manual_prompt: rawPrompt, source_outlet: sourceOutlet },
+    pitched_angles: [draft.headline],
     ai_headline: draft.headline,
     ai_original_headline: draft.headline,
     lead_paragraph: draft.full_article_body,
@@ -779,11 +794,15 @@ await sbRest(this.helpers, 'drafts?id=eq.' + savedDraft.id, {
 });
 
 return [{ json: { ok: true, draft_id: savedDraft.id, category: finalCat, headline: draft.headline, card_image_url: cardUrl } }];
+} catch (err) {
+  return [{ json: { ok: false, error: errMsg(err) } }];
+}
 `;
 
 const wf02EditCode = `
 ${SHARED_LIB}
 
+try {
 const req = $input.first()?.json || {};
 assertWebhookAuth(req.headers);
 const body = req.body || req;
@@ -814,11 +833,15 @@ await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(draftId), {
 });
 
 return [{ json: { ok: true, draft_id: draftId, headline: newHeadline, card_image_url: cardUrl } }];
+} catch (err) {
+  return [{ json: { ok: false, error: errMsg(err) } }];
+}
 `;
 
 const wf02RerollCode = `
 ${SHARED_LIB}
 
+try {
 const req = $input.first()?.json || {};
 assertWebhookAuth(req.headers);
 const body = req.body || req;
@@ -842,7 +865,8 @@ const pitchRaw = await orChat(this.helpers, {
   temperature: 0.92,
   maxTokens: 2000,
   system: \`És a sala de guionistas de "A TorTuga Demente". PLAYBOOK: \${playbookRules}. Cria um ângulo cómico COMPLETAMENTE DIFERENTE da manchete rejeitada. Devolve APENAS JSON válido.\`,
-  user: \`Notícia base: \${old.article?.original_title || ''} — \${old.article?.raw_summary || ''}
+  user: \`Notícia base: \${old.article?.original_title || ''} — \${(old.article?.scraped_markdown || '').slice(0, 1500)}
+Fact Sheet: \${JSON.stringify(old.fact_sheet || {})}
 Manchete anterior REJEITADA (NÃO repitas): "\${old.ai_headline}"
 Categoria: \${old.category}
 
@@ -856,6 +880,8 @@ const [saved] = await sbRest(this.helpers, 'drafts', {
   body: {
     article_id: old.article_id,
     category: old.category,
+    fact_sheet: old.fact_sheet || {},
+    pitched_angles: [fresh.headline],
     ai_headline: fresh.headline,
     ai_original_headline: fresh.headline,
     lead_paragraph: fresh.full_article_body,
@@ -890,6 +916,9 @@ await sbRest(this.helpers, 'drafts?id=eq.' + saved.id, {
 });
 
 return [{ json: { ok: true, old_draft_id: oldId, new_draft_id: saved.id, headline: fresh.headline, card_image_url: cardUrl } }];
+} catch (err) {
+  return [{ json: { ok: false, error: errMsg(err) } }];
+}
 `;
 
 const wf02 = makeWorkflow({
@@ -1229,7 +1258,7 @@ if (isLive && claim.tiktok_enabled && claim.tiktok_access_token) {
           photo_cover_index: 0,
           photo_images: [
             ($env.NEWSROOM_PUBLIC_URL
-              ? String($env.NEWSROOM_PUBLIC_URL).replace(/\/+$/, '') + '/tiktok-media/ed_' + edPad + '.jpg'
+              ? String($env.NEWSROOM_PUBLIC_URL).replace(/\\/+$/, '') + '/tiktok-media/ed_' + edPad + '.jpg'
               : finalCardUrl)
           ]
         },

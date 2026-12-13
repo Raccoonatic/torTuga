@@ -6,7 +6,7 @@
 /*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
 /*                                                   ███████░░░░███████       */
 /*   Created: 2026/12/12 18:15:18 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
-/*   Updated: 2026/12/12 18:32:52 by Mapache            ▒ ░██  ██░ ▒          */
+/*   Updated: 2026/12/13 01:15:06 by Mapache            ▒ ░██  ██░ ▒          */
 /*                                                         ██████             */
 /*                                                                            */
 /* ************************************************************************** */
@@ -240,8 +240,11 @@ app.post('/api/n8n/:action', requireAdmin, async (req, res) => {
       payload = { raw: text };
     }
 
-    if (!upstream.ok) {
-      return res.status(upstream.status).json({ error: payload?.message || payload?.error || text || 'n8n webhook failed', details: payload });
+    if (!upstream.ok || payload?.ok === false) {
+      return res.status(upstream.ok ? 400 : upstream.status).json({
+        error: payload?.error || payload?.message || text || 'n8n webhook failed',
+        details: payload
+      });
     }
     res.json({ ok: true, data: payload });
   } catch (err) {
