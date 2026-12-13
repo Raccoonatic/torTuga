@@ -5,8 +5,8 @@ services:
     image: docker.io/n8nio/n8n:latest
     container_name: tortuga-n8n
     restart: unless-stopped
-    mem_limit: 1024m
-    memswap_limit: 1280m
+    mem_limit: 1536m
+    memswap_limit: 2048m
     ports:
       - "127.0.0.1:5678:5678"
     env_file:
@@ -17,6 +17,8 @@ services:
       - N8N_PROTOCOL=http
       - N8N_TRUST_PROXY=true
       - N8N_SECURE_COOKIE=false
+      - N8N_RUNNERS_TASK_TIMEOUT=300
+      - N8N_RUNNERS_MAX_OLD_SPACE_SIZE=384
       - GENERIC_TIMEZONE=Europe/Lisbon
       - TZ=Europe/Lisbon
       - NODE_OPTIONS=--max-old-space-size=768

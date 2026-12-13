@@ -553,10 +553,26 @@ try {
 
   const finalCat = forcedCat || (CATS.includes(pitch.category) ? pitch.category : 'Gente');
   const headline = String(pitch.headline || '').slice(0, 110);
-  const [savedArt] = await sbRest(this.helpers, 'articles', {
-    method: 'POST',
-    body: { source_url: effectiveUrl || ('manual://' + Date.now()), source_outlet: sourceOutlet, original_title: (rawPrompt || effectiveUrl).slice(0, 200), scraped_markdown: scraped.slice(0, 3000), region_focus: 'PT', status: 'drafted' }
-  });
+  const artUrl = effectiveUrl || ('manual://' + Date.now());
+  let savedArt = null;
+  if (effectiveUrl) {
+    const existingArts = await sbRest(this.helpers, 'articles?source_url=eq.' + encodeURIComponent(artUrl) + '&select=*&limit=1');
+    if (existingArts?.[0]) {
+      savedArt = existingArts[0];
+      if (customSourceName && customSourceName !== savedArt.source_outlet) {
+        await sbRest(this.helpers, 'articles?id=eq.' + encodeURIComponent(savedArt.id), {
+          method: 'PATCH',
+          body: { source_outlet: customSourceName }
+        });
+      }
+    }
+  }
+  if (!savedArt) {
+    [savedArt] = await sbRest(this.helpers, 'articles', {
+      method: 'POST',
+      body: { source_url: artUrl, source_outlet: sourceOutlet, original_title: (rawPrompt || effectiveUrl).slice(0, 200), scraped_markdown: scraped.slice(0, 3000), region_focus: 'PT', status: 'drafted' }
+    });
+  }
   const [savedDraft] = await sbRest(this.helpers, 'drafts', {
     method: 'POST',
     body: {
@@ -625,21 +641,39 @@ try {
     const newUrl = String(b.new_source_url || '').trim();
     const newName = String(b.new_source_name || '').trim();
     const hasHttp = newUrl.startsWith('http://') || newUrl.startsWith('https://');
-    const artPatch = {};
+    const targetUrl = hasHttp ? newUrl : ('manual://' + d.id);
 
+    let resolvedOutlet = newName;
+    if (!resolvedOutlet && hasHttp) {
+      try { resolvedOutlet = new URL(newUrl).hostname.replace(/^www\\./i, ''); } catch (_e) {}
+    } else if (!resolvedOutlet && b.new_source_url !== undefined) {
+      resolvedOutlet = 'Manual Prompt';
+    }
+
+    // If another article row already owns this URL, point this draft to it instead of triggering 23505
+    let relinked = false;
     if (b.new_source_url !== undefined) {
-      artPatch.source_url = hasHttp ? newUrl : ('manual://' + d.id);
-    }
-    if (newName) {
-      artPatch.source_outlet = newName;
-    } else if (hasHttp) {
-      try { artPatch.source_outlet = new URL(newUrl).hostname.replace(/^www\\./i, ''); } catch (_e) {}
-    } else if (b.new_source_url !== undefined) {
-      artPatch.source_outlet = 'Manual Prompt';
+      const dupes = await sbRest(this.helpers, 'articles?source_url=eq.' + encodeURIComponent(targetUrl) + '&select=id,source_outlet&limit=1');
+      const existing = dupes?.[0];
+      if (existing && existing.id !== d.article_id) {
+        patch.article_id = existing.id;
+        relinked = true;
+        if (newName && newName !== existing.source_outlet) {
+          await sbRest(this.helpers, 'articles?id=eq.' + encodeURIComponent(existing.id), {
+            method: 'PATCH',
+            body: { source_outlet: newName }
+          });
+        }
+      }
     }
 
-    if (Object.keys(artPatch).length) {
-      await sbRest(this.helpers, 'articles?id=eq.' + encodeURIComponent(d.article_id), { method: 'PATCH', body: artPatch });
+    if (!relinked) {
+      const artPatch = {};
+      if (b.new_source_url !== undefined) artPatch.source_url = targetUrl;
+      if (resolvedOutlet) artPatch.source_outlet = resolvedOutlet;
+      if (Object.keys(artPatch).length) {
+        await sbRest(this.helpers, 'articles?id=eq.' + encodeURIComponent(d.article_id), { method: 'PATCH', body: artPatch });
+      }
     }
   }
 
@@ -821,11 +855,14 @@ const wf02 = makeWf({
 // ============================================================================
 const wf03Code = `
 ${SHARED}
+let claimedDraftId = null;
+try {
 const isLive = String($env.IG_PUBLISH_MODE || 'live').toLowerCase() === 'live';
 const claim = await sbRest(this.helpers, 'rpc/claim_due_queued_post', { method: 'POST', body: { p_is_live: isLive }, prefer: null });
 if (!claim?.claimed || !claim?.draft) return [{ json: { claimed: false, reason: claim?.reason || 'No due posts' } }];
 
 const d = claim.draft;
+claimedDraftId = d.id;
 const edNum = Number(d.edition_number || 1);
 const edPad = String(edNum).padStart(4, '0');
 const headline = (d.edited_headline || d.ai_headline || '').slice(0, 110);
@@ -858,33 +895,40 @@ const results = {
 const platErrors = {};
 let successCount = 0;
 
-// Skip any platform already checkpointed on this draft to guarantee zero duplicates
-const enabledTargets = [];
-if (isLive && !d.ig_media_id && claim.ig_user_id && (claim.meta_system_user_token || claim.ig_access_token)) enabledTargets.push('ig_feed');
-if (isLive && !d.ig_story_id && claim.ig_story_enabled && claim.ig_user_id && (claim.meta_system_user_token || claim.ig_access_token)) enabledTargets.push('ig_story');
-if (isLive && !d.fb_post_id && claim.fb_page_id && claim.fb_page_access_token && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('fb_feed');
-if (isLive && !d.fb_story_id && claim.fb_story_enabled && claim.fb_page_id && claim.fb_page_access_token && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('fb_story');
-if (isLive && !d.threads_post_id && claim.threads_user_id && claim.threads_access_token && String($env.THREADS_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('threads');
-if (isLive && !d.linkedin_post_id && claim.linkedin_enabled && claim.linkedin_person_urn && claim.linkedin_access_token) enabledTargets.push('linkedin');
-if (isLive && !d.tiktok_publish_id && claim.tiktok_enabled && claim.tiktok_access_token) enabledTargets.push('tiktok');
+// Run each network in parallel (Feed->Story stays sequential per Meta account) and skip already-checkpointed platforms
+const lanes = [];
+const igLane = [];
+if (isLive && !d.ig_media_id && claim.ig_user_id && (claim.meta_system_user_token || claim.ig_access_token)) igLane.push('ig_feed');
+if (isLive && !d.ig_story_id && claim.ig_story_enabled && claim.ig_user_id && (claim.meta_system_user_token || claim.ig_access_token)) igLane.push('ig_story');
+if (igLane.length) lanes.push(igLane);
 
-for (const plat of enabledTargets) {
-  try {
-    const r = await publishSinglePlatform(this.helpers, { platform: plat, state: claim, d, edNum, edPad, finalCardUrl, siteUrl });
-    Object.assign(results, r);
-    if (!['ig_story', 'fb_story'].includes(plat)) successCount++;
-    // Persist each platform ID immediately so a later timeout/error can never cause a duplicate
+const fbLane = [];
+if (isLive && !d.fb_post_id && claim.fb_page_id && claim.fb_page_access_token && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') fbLane.push('fb_feed');
+if (isLive && !d.fb_story_id && claim.fb_story_enabled && claim.fb_page_id && claim.fb_page_access_token && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') fbLane.push('fb_story');
+if (fbLane.length) lanes.push(fbLane);
+
+if (isLive && !d.threads_post_id && claim.threads_user_id && claim.threads_access_token && String($env.THREADS_PUBLISH_ENABLED || 'true') === 'true') lanes.push(['threads']);
+if (isLive && !d.linkedin_post_id && claim.linkedin_enabled && claim.linkedin_person_urn && claim.linkedin_access_token) lanes.push(['linkedin']);
+if (isLive && !d.tiktok_publish_id && claim.tiktok_enabled && claim.tiktok_access_token) lanes.push(['tiktok']);
+
+await Promise.all(lanes.map(async (lane) => {
+  for (const plat of lane) {
     try {
-      await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(d.id), {
-        method: 'PATCH',
-        body: { ...r, card_image_url: finalCardUrl },
-        prefer: 'return=minimal'
-      });
-    } catch (_cpErr) {}
-  } catch (err) {
-    platErrors[plat] = errMsg(err);
+      const r = await publishSinglePlatform(this.helpers, { platform: plat, state: claim, d, edNum, edPad, finalCardUrl, siteUrl });
+      Object.assign(results, r);
+      if (!['ig_story', 'fb_story'].includes(plat)) successCount++;
+      try {
+        await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(d.id), {
+          method: 'PATCH',
+          body: { ...r, card_image_url: finalCardUrl },
+          prefer: 'return=minimal'
+        });
+      } catch (_cpErr) {}
+    } catch (err) {
+      platErrors[plat] = errMsg(err);
+    }
   }
-}
+}));
 
 const errSummary = Object.entries(platErrors).map(([k, v]) => k + ': ' + v).join('\\n');
 
@@ -933,6 +977,17 @@ if (!isLive || successCount > 0) {
 await sbRest(this.helpers, 'rpc/mark_post_publish_failed', { method: 'POST', body: { p_draft_id: d.id, p_error: errSummary || 'All targets failed' }, prefer: null });
 await logNotif(this.helpers, { level: 'error', source: 'omni_publisher', title: 'Publish failed on all platforms (edition rolled back)', details: errSummary, draftId: d.id });
 return [{ json: { ok: false, rolled_back: true, platErrors } }];
+} catch (fatalErr) {
+  const m = errMsg(fatalErr);
+  await logNotif(this.helpers, {
+    level: 'error',
+    source: 'omni_publisher',
+    title: 'Omni-Publisher unexpected error: ' + m.slice(0, 110),
+    details: m,
+    draftId: claimedDraftId
+  });
+  return [{ json: { ok: false, error: m } }];
+}
 `;
 
 const wf03 = makeWf({

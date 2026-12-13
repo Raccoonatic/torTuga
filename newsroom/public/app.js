@@ -6,7 +6,7 @@
 /*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
 /*                                                   ███████░░░░███████       */
 /*   Created: 2026/12/12 18:18:12 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
-/*   Updated: 2026/12/13 15:25:49 by Mapache            ▒ ░██  ██░ ▒          */
+/*   Updated: 2026/12/13 15:53:51 by Mapache            ▒ ░██  ██░ ▒          */
 /*                                                         ██████             */
 /*                                                                            */
 /* ************************************************************************** */
@@ -251,7 +251,7 @@ async function loadAllData() {
         .order('created_at', { ascending: false })
         .limit(180),
       supabase.from('account_metrics').select('*').order('captured_at', { ascending: false }).limit(50),
-      supabase.from('system_notifications').select('*').order('created_at', { ascending: false }).limit(20),
+      supabase.from('system_notifications').select('*').eq('is_dismissed', false).order('created_at', { ascending: false }).limit(20),
       supabase.from('playbook_proposals').select('*').order('created_at', { ascending: false }).limit(10),
       supabase.from('editorial_playbook').select('*').eq('is_active', true).order('version', { ascending: false }).limit(1),
       supabase.from('admin_users').select('*').order('added_at', { ascending: true }),
@@ -302,13 +302,17 @@ function renderTopbar() {
       !['queued', 'publishing', 'published'].includes(d.queue_status)
   );
   const queued = allDrafts.filter(d => ['queued', 'publishing'].includes(d.queue_status) && d.approval_status !== 'published');
-  const errNotifs = notifications.filter(n => n.level === 'error').length;
+  const unseen = notifications.filter(n => !n.is_read);
+  const unseenErrs = unseen.filter(n => n.level === 'error').length;
 
   $('cntDrafts').textContent = pending.length;
   $('cntBacklog').textContent = backlog.length;
   $('cntQueue').textContent = queued.length;
-  $('cntNotifs').textContent = notifications.length;
-  $('cntNotifs').classList.toggle('err', errNotifs > 0);
+
+  const badge = $('cntNotifs');
+  badge.textContent = unseen.length;
+  badge.classList.toggle('hidden', unseen.length === 0);
+  badge.classList.toggle('err', unseenErrs > 0);
   $('nextEditionLabel').textContent = `Next Edition: #${String(systemState?.next_edition_number || 1).padStart(4, '0')}`;
 }
 
@@ -657,15 +661,27 @@ function renderNotifications() {
           <div class="notif-top">
             <div>
               <span class="status-badge ${n.level === 'error' ? 'status-failed' : n.level === 'warning' ? 'status-warn' : 'status-published'}">${esc(n.level)}</span>
+              ${!n.is_read ? `<span class="status-badge status-queued" style="margin-left:4px;">NEW</span>` : ''}
               <span class="mono" style="font-size:0.72rem; color:var(--muted); margin:0 8px;">${esc(n.source)} · ${fmtLisbon(n.created_at)}</span>
               <div style="font-weight:700; margin-top:4px;">${esc(n.title)}</div>
             </div>
-            ${n.details ? `<button type="button" class="toast-toggle js-toggle-notif" data-id="${n.id}">▾ Details</button>` : ''}
+            <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
+              ${n.details ? `<button type="button" class="toast-toggle js-toggle-notif" data-id="${n.id}">▾ Details</button>` : ''}
+              <button type="button" class="toast-toggle js-dismiss-notif" data-id="${n.id}" title="Dismiss notification">✕</button>
+            </div>
           </div>
           ${n.details ? `<pre id="notif-det-${n.id}" class="notif-details hidden">${esc(n.details)}</pre>` : ''}
         </div>
       `).join('')
-    : `<div class="empty-box">No notifications logged yet. All pipeline runs, publish results, and API errors will appear here.</div>`;
+    : `<div class="empty-box">All clear — no active notifications. Pipeline runs, publish results, and API errors will appear here.</div>`;
+}
+
+async function markAllNotificationsSeen() {
+  const unreadIds = notifications.filter(n => !n.is_read).map(n => n.id);
+  if (!unreadIds.length) return;
+  notifications = notifications.map(n => ({ ...n, is_read: true }));
+  renderTopbar();
+  await supabase.from('system_notifications').update({ is_read: true }).in('id', unreadIds);
 }
 
 // =========================================================================
@@ -879,11 +895,14 @@ $('confirmDeleteBtn').addEventListener('click', async () => {
 // TOPBAR, STUDIO, TABS & DELEGATED EVENTS
 // =========================================================================
 document.querySelectorAll('.tab-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', async () => {
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
     document.querySelectorAll('.tab-pane').forEach(p => p.classList.add('hidden'));
     btn.classList.add('active');
     $(`tab-${btn.dataset.tab}`).classList.remove('hidden');
+    if (btn.dataset.tab === 'notifications') {
+      await markAllNotificationsSeen();
+    }
   });
 });
 
@@ -914,6 +933,20 @@ $('logoutBtn').addEventListener('click', async () => {
 
 $('refreshAllBtn').addEventListener('click', () => loadAllData().then(() => showToast('Synced latest state.')));
 $('refreshNotifsBtn').addEventListener('click', () => loadAllData().then(() => showToast('Notifications reloaded.')));
+
+$('dismissAllNotifsBtn').addEventListener('click', async () => {
+  if (!notifications.length) return;
+  const ids = notifications.map(n => n.id);
+  const { error } = await supabase
+    .from('system_notifications')
+    .update({ is_dismissed: true, is_read: true })
+    .in('id', ids);
+  if (error) return showToast(error.message, true, error.message);
+  notifications = [];
+  renderTopbar();
+  renderNotifications();
+  showToast('All notifications dismissed.');
+});
 
 $('killSwitchBtn').addEventListener('click', async () => {
   const nextPaused = !systemState?.is_paused;
@@ -1148,6 +1181,20 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  const dismissNotif = e.target.closest('.js-dismiss-notif');
+  if (dismissNotif) {
+    const id = dismissNotif.dataset.id;
+    const { error } = await supabase
+      .from('system_notifications')
+      .update({ is_dismissed: true, is_read: true })
+      .eq('id', id);
+    if (error) return showToast(error.message, true, error.message);
+    notifications = notifications.filter(n => n.id !== id);
+    renderTopbar();
+    renderNotifications();
+    return;
+  }
+
   const rmHof = e.target.closest('.js-remove-hof');
   if (rmHof) {
     const { error } = await supabase.from('drafts').update({ exclude_from_hof: true }).eq('id', rmHof.dataset.id);
@@ -1219,6 +1266,27 @@ async function bootSession(session) {
   $('authScreen').classList.add('hidden');
   $('appShell').classList.remove('hidden');
   await loadAllData();
+
+  if (!window.__tortugaNotifPoller) {
+    window.__tortugaNotifPoller = setInterval(async () => {
+      if (!currentSession) return;
+      const { data } = await supabase
+        .from('system_notifications')
+        .select('*')
+        .eq('is_dismissed', false)
+        .order('created_at', { ascending: false })
+        .limit(20);
+      if (!Array.isArray(data)) return;
+      notifications = data;
+      const onNotifTab = !$('tab-notifications').classList.contains('hidden');
+      renderNotifications();
+      if (onNotifTab) {
+        await markAllNotificationsSeen();
+      } else {
+        renderTopbar();
+      }
+    }, 30000);
+  }
 }
 
 supabase.auth.getSession().then(({ data }) => bootSession(data.session));

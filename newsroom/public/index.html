@@ -77,7 +77,7 @@
       <button class="tab-btn" data-tab="studio">Studio</button>
       <button class="tab-btn" data-tab="queue">Queue <span id="cntQueue" class="pill-count">0</span></button>
       <button class="tab-btn" data-tab="metrics">Metrics</button>
-      <button class="tab-btn" data-tab="notifications">Notifications <span id="cntNotifs" class="pill-count">0</span></button>
+      <button class="tab-btn" data-tab="notifications">Notifications <span id="cntNotifs" class="pill-count hidden">0</span></button>
       <button class="tab-btn" data-tab="brain">Intelligence & Access</button>
     </nav>
 
@@ -195,7 +195,10 @@
       <section id="tab-notifications" class="tab-pane hidden">
         <div class="section-head">
           <h2>Recent Notifications (Last 20)</h2>
-          <button type="button" id="refreshNotifsBtn" class="btn btn-sm">↻ Reload Log</button>
+          <div style="display:flex; gap:8px;">
+            <button type="button" id="dismissAllNotifsBtn" class="btn btn-danger btn-sm">✕ Dismiss All</button>
+            <button type="button" id="refreshNotifsBtn" class="btn btn-sm">↻ Reload Log</button>
+          </div>
         </div>
         <div id="notificationsList" class="notif-list"></div>
       </section>
