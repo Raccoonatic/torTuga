@@ -6,7 +6,7 @@
 /*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
 /*                                                   ███████░░░░███████       */
 /*   Created: 2026/12/08 21:47:21 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
-/*   Updated: 2026/12/10 00:07:29 by Mapache            ▒ ░██  ██░ ▒          */
+/*   Updated: 2026/12/13 13:38:42 by Mapache            ▒ ░██  ██░ ▒          */
 /*                                                         ██████             */
 /*                                                                            */
 /* ************************************************************************** */
@@ -61,19 +61,28 @@ if (fs.existsSync(LOGO_PATH)) {
 }
 
 async function resolveImageDataUri({ imageBase64, imageUrl }) {
+  let rawBuf = null;
+
   if (imageBase64) {
-    return imageBase64.startsWith('data:')
-      ? imageBase64
-      : `data:image/jpeg;base64,${imageBase64}`;
-  }
-  if (imageUrl) {
+    const cleanB64 = String(imageBase64).replace(/^data:[^;]+;base64,/i, '').trim();
+    rawBuf = Buffer.from(cleanB64, 'base64');
+  } else if (imageUrl) {
     const res = await fetch(imageUrl);
     if (!res.ok) throw new Error(`Failed to fetch imageUrl (${res.status})`);
-    const contentType = res.headers.get('content-type') || 'image/jpeg';
-    const arrBuf = await res.arrayBuffer();
-    return `data:${contentType};base64,${Buffer.from(arrBuf).toString('base64')}`;
+    rawBuf = Buffer.from(await res.arrayBuffer());
   }
-  return null;
+
+  if (!rawBuf || rawBuf.length === 0) return null;
+
+  // Auto-detect actual image bytes (PNG/WebP/JPEG) and normalize to a clean 1080x1350 PNG
+  // so Satori's header parser never trips on MIME mismatches or JPEG DataView bounds
+  const normalizedPng = await sharp(rawBuf)
+    .rotate()
+    .resize(1080, 1350, { fit: 'cover', position: 'centre' })
+    .png({ compressionLevel: 1 })
+    .toBuffer();
+
+  return `data:image/png;base64,${normalizedPng.toString('base64')}`;
 }
 
 app.get('/health', (_req, res) => {
