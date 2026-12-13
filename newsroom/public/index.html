@@ -56,59 +56,72 @@
     <header class="topbar">
       <div class="brand-lockup">
         <img src="/assets/Logo+Logotype.png" alt="TorTuga Newsroom" />
-        <span class="brand-badge">NEWSROOM v2</span>
+        <span class="brand-badge">NEWSROOM v2.1</span>
       </div>
       <div class="topbar-controls">
         <button type="button" id="triggerFactoryBtn" class="btn btn-mint">⚡ Generate Batch (2)</button>
         <button type="button" id="killSwitchBtn" class="btn kill-btn active">● SYSTEM ACTIVE</button>
-        <button type="button" id="refreshAllBtn" class="btn">↻ Refresh</button>
+        <a id="openN8nLink" href="http://localhost:5678" target="_blank" rel="noopener noreferrer" class="btn btn-sm" data-tip="Open n8n workflow canvas (via localhost SSH tunnel or configured N8N_PUBLIC_URL)">n8n ↗</a>
+        <button type="button" id="refreshAllBtn" class="btn btn-sm">↻ Refresh</button>
         <span id="adminEmailBadge" class="mono" style="font-size: 0.72rem; color: var(--muted);"></span>
         <button type="button" id="logoutBtn" class="btn btn-sm">Sign Out</button>
       </div>
     </header>
 
+    <!-- LIVE PRODUCTION PIPELINE PROGRESS BAR -->
+    <div id="pipelineBar" class="pipeline-bar hidden"></div>
+
     <nav class="tabs" id="tabBar">
-      <button class="tab-btn active" data-tab="drafts">Pending Drafts <span id="cntDrafts" class="pill-count">0</span></button>
-      <button class="tab-btn" data-tab="backlog">Unpublished Backlog <span id="cntBacklog" class="pill-count">0</span></button>
-      <button class="tab-btn" data-tab="studio">+ Manual Studio</button>
-      <button class="tab-btn" data-tab="queue">Queue & Published <span id="cntQueue" class="pill-count">0</span></button>
-      <button class="tab-btn" data-tab="metrics">Server & Accounts</button>
+      <button class="tab-btn active" data-tab="drafts">Drafts <span id="cntDrafts" class="pill-count">0</span></button>
+      <button class="tab-btn" data-tab="backlog">Backlog <span id="cntBacklog" class="pill-count">0</span></button>
+      <button class="tab-btn" data-tab="studio">Studio</button>
+      <button class="tab-btn" data-tab="queue">Queue <span id="cntQueue" class="pill-count">0</span></button>
+      <button class="tab-btn" data-tab="metrics">Metrics</button>
+      <button class="tab-btn" data-tab="notifications">Notifications <span id="cntNotifs" class="pill-count">0</span></button>
       <button class="tab-btn" data-tab="brain">Intelligence & Access</button>
     </nav>
 
     <main class="workspace">
-      <!-- TAB 1: PENDING DRAFTS -->
+      <!-- TAB 1: DRAFTS -->
       <section id="tab-drafts" class="tab-pane">
         <div class="section-head">
-          <h2>Pending Approval Queue</h2>
-          <span class="mono" style="font-size: 0.76rem; color: var(--muted);">Auto-runs 2×/day (05:30 & 13:30 Lisbon, 2 drafts each = 4/day)</span>
+          <h2>Drafts</h2>
+          <span class="mono" style="font-size: 0.76rem; color: var(--muted);">Auto-runs 2×/day (05:30 & 13:30 Lisbon, 2 drafts/batch = 4/day) · 5-run Topic & Source Diversity Active</span>
         </div>
         <div id="draftsGrid" class="cards-grid"></div>
       </section>
 
-      <!-- TAB 2: UNPUBLISHED BACKLOG RESCUE -->
+      <!-- TAB 2: BACKLOG -->
       <section id="tab-backlog" class="tab-pane hidden">
         <div class="section-head">
-          <h2>Unpublished Database Backlog</h2>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" id="queueAllBacklogBtn" class="btn btn-cyan">Queue All Approved</button>
-          </div>
+          <h2>Backlog</h2>
+          <button type="button" id="queueAllBacklogBtn" class="btn btn-cyan">Queue All Approved</button>
         </div>
         <p style="color: var(--muted); font-size: 0.88rem; margin-bottom: 16px;">
-          Every draft already in Supabase without a published edition number. Review, edit, or push straight into the omni-channel publishing queue.
+          Every unpublished draft sitting in Supabase without an edition number. Edit, preview, or push straight into the publishing queue.
         </p>
         <div id="backlogGrid" class="cards-grid"></div>
       </section>
 
-      <!-- TAB 3: MANUAL STUDIO (/create) -->
+      <!-- TAB 3: STUDIO -->
       <section id="tab-studio" class="tab-pane hidden">
         <div class="section-head">
-          <h2>Manual Satire Studio</h2>
+          <h2>Studio</h2>
         </div>
-        <form id="manualCreateForm" class="panel" style="max-width: 720px; display: flex; flex-direction: column; gap: 14px;">
+        <form id="manualCreateForm" class="panel" style="max-width: 760px; display: flex; flex-direction: column; gap: 14px;">
           <div class="field">
-            <label for="studioPrompt">News URL or Satirical Prompt / Joke Idea</label>
-            <textarea id="studioPrompt" required placeholder="Paste any news article URL (scraped via Jina) OR write a custom comedic premise / brand promo..."></textarea>
+            <label for="studioPrompt">Satirical Prompt / Story Idea (or paste text)</label>
+            <textarea id="studioPrompt" required placeholder="Describe the satirical angle, joke premise, or summary..."></textarea>
+          </div>
+          <div class="two-col">
+            <div class="field">
+              <label for="studioSourceName">Source Name (Optional — shown on website button)</label>
+              <input id="studioSourceName" type="text" placeholder="e.g., Observador, RTP, Correio da Manhã" />
+            </div>
+            <div class="field">
+              <label for="studioSourceUrl">Source URL (Optional — scraped automatically)</label>
+              <input id="studioSourceUrl" type="url" placeholder="https://..." />
+            </div>
           </div>
           <div class="two-col">
             <div class="field">
@@ -138,36 +151,56 @@
         </form>
       </section>
 
-      <!-- TAB 4: PUBLISHING QUEUE & PUBLISHED HISTORY -->
+      <!-- TAB 4: QUEUE (SPLIT SCREEN: LIST LEFT + SITE PREVIEW RIGHT) -->
       <section id="tab-queue" class="tab-pane hidden">
         <div class="section-head">
-          <h2>Publishing Queue & History</h2>
+          <h2>Queue & Published</h2>
           <span id="nextEditionLabel" class="mono" style="font-size: 0.8rem; color: var(--mint);"></span>
         </div>
-        <h3 class="mono" style="font-size: 0.82rem; color: var(--cyan); margin-bottom: 10px; text-transform: uppercase;">Scheduled & Active Queue</h3>
-        <div id="activeQueueList" class="queue-list" style="margin-bottom: 28px;"></div>
-        <h3 class="mono" style="font-size: 0.82rem; color: var(--mint); margin-bottom: 10px; text-transform: uppercase;">Recently Published Editions</h3>
-        <div id="publishedList" class="queue-list"></div>
+
+        <div class="queue-split">
+          <div>
+            <h3 class="mono" style="font-size: 0.82rem; color: var(--cyan); margin-bottom: 10px; text-transform: uppercase;">Scheduled & Publishing Queue</h3>
+            <div id="activeQueueList" class="queue-list" style="margin-bottom: 28px;"></div>
+
+            <h3 class="mono" style="font-size: 0.82rem; color: var(--mint); margin-bottom: 10px; text-transform: uppercase;">Recently Published Editions</h3>
+            <div id="publishedList" class="queue-list"></div>
+          </div>
+
+          <aside class="queue-preview-sticky">
+            <h3 class="mono" style="font-size: 0.82rem; color: var(--warn); margin-bottom: 10px; text-transform: uppercase;">Website & Social Preview</h3>
+            <div id="queuePreviewPane"></div>
+          </aside>
+        </div>
       </section>
 
-      <!-- TAB 5: SERVER, DATABASE RING CHARTS & LINKED ACCOUNTS -->
+      <!-- TAB 5: METRICS -->
       <section id="tab-metrics" class="tab-pane hidden">
         <div class="section-head">
-          <h2>Infrastructure & Database Capacity</h2>
+          <h2>Metrics</h2>
           <div style="display:flex; gap:8px; align-items:center;">
             <span id="servicePills" class="mono" style="font-size: 0.74rem;"></span>
-            <button type="button" id="harvestMetricsBtn" class="btn btn-cyan btn-sm">↻ Sync Account Metrics</button>
+            <button type="button" id="harvestMetricsBtn" class="btn btn-cyan btn-sm">↻ Sync</button>
           </div>
         </div>
         <div id="ringsGrid" class="rings-grid"></div>
 
         <div class="section-head" style="margin-top: 12px;">
           <h2>Linked Social Accounts</h2>
-        </div>package.json
+        </div>
         <div id="accountsGrid" class="accounts-grid"></div>
       </section>
 
-      <!-- TAB 6: PHASE 4 INTELLIGENCE, PLAYBOOK & ACCESS CONTROL -->
+      <!-- TAB 6: NOTIFICATIONS (20 MOST RECENT SYSTEM LOGS & ERRORS) -->
+      <section id="tab-notifications" class="tab-pane hidden">
+        <div class="section-head">
+          <h2>Recent Notifications (Last 20)</h2>
+          <button type="button" id="refreshNotifsBtn" class="btn btn-sm">↻ Reload Log</button>
+        </div>
+        <div id="notificationsList" class="notif-list"></div>
+      </section>
+
+      <!-- TAB 7: INTELLIGENCE & ACCESS -->
       <section id="tab-brain" class="tab-pane hidden">
         <div class="section-head">
           <h2>Phase 4 Self-Learning & Editorial Playbook</h2>
@@ -186,7 +219,10 @@
           </div>
 
           <div class="panel" style="--panel-accent: var(--purple);">
-            <h3 class="mono" style="font-size: 0.85rem; color: var(--purple); margin-bottom: 10px;">HALL OF FAME vs HALL OF SHAME</h3>
+            <h3 class="mono" style="font-size: 0.85rem; color: var(--purple); margin-bottom: 6px;">HALL OF FAME vs HALL OF SHAME</h3>
+            <p class="mono" style="font-size: 0.68rem; color: var(--muted); margin-bottom: 10px;">
+              Hall of Shame tracks comedy/execution flops only (topics are never penalized). Remove any entry below to exclude it from future AI prompts.
+            </p>
             <div id="hofHosWrap" style="display:flex; flex-direction:column; gap:10px; font-size:0.84rem;"></div>
           </div>
         </div>
@@ -204,25 +240,83 @@
     </main>
   </div>
 
-  <!-- EDIT HEADLINE MODAL -->
+  <!-- EDITING BAY MODAL (ALL 3 TEXT FIELDS + HARD CHAR CAPS + 3-MODE REROLL + QUEUE PAUSE) -->
   <div id="editModal" class="modal-backdrop hidden">
-    <form id="editHeadlineForm" class="modal-box">
-      <h3 class="mono" style="color: var(--mint);">✏️ EDIT HEADLINE & LIVE RE-RENDER</h3>
-      <p style="font-size: 0.82rem; color: var(--muted);">
-        Re-renders the 1080×1350 card directly over the saved raw artwork (zero AI image cost) and logs the diff for Phase 4 learning.
-      </p>
-      <input type="hidden" id="editDraftId" />
-      <div class="field">
-        <label for="editHeadlineInput">New Portuguese Headline (max ~15 words)</label>
-        <textarea id="editHeadlineInput" required style="min-height: 82px;"></textarea>
+    <form id="editBayForm" class="modal-box">
+      <div class="meta-row">
+        <h3 class="mono" style="color: var(--mint); font-size: 0.95rem;">🎛️ EDITING BAY</h3>
+        <span id="editClockBadge" class="status-badge status-warn hidden">⏸ QUEUE CLOCK PAUSED</span>
       </div>
-      <div style="display:flex; justify-content:flex-end; gap:8px;">
+      <input type="hidden" id="editDraftId" />
+      <input type="hidden" id="editWasQueued" />
+
+      <div class="reroll-bar">
+        <div class="mono" style="font-size: 0.72rem; color: var(--warn);">AI REROLL OPTIONS</div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px;">
+          <button type="button" class="btn btn-warn btn-sm js-bay-reroll" data-mode="text">🔄 Reroll Text Only</button>
+          <button type="button" class="btn btn-cyan btn-sm js-bay-reroll" data-mode="image">🖼️ Reroll Image Only</button>
+          <button type="button" class="btn btn-purple btn-sm js-bay-reroll" data-mode="both">🎲 Reroll Both</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="field-head">
+          <label for="editHeadlineInput">Headline (Card & TikTok Title Cap)</label>
+          <span id="cntHeadline" class="char-counter">0 / 110</span>
+        </div>
+        <textarea id="editHeadlineInput" required maxlength="110" style="min-height: 64px;"></textarea>
+      </div>
+
+      <div class="field">
+        <div class="field-head">
+          <label for="editCaptionInput">Social Caption (Cross-Platform Cap — Leaves Room for Link, 5 Tags & ed. #)</label>
+          <span id="cntCaption" class="char-counter">0 / 340</span>
+        </div>
+        <textarea id="editCaptionInput" required maxlength="340" style="min-height: 82px;"></textarea>
+      </div>
+
+      <div class="field">
+        <div class="field-head">
+          <label for="editArticleInput">Full Website Article (tortugademente.pages.dev)</label>
+          <span id="cntArticle" class="char-counter">0 / 2000</span>
+        </div>
+        <textarea id="editArticleInput" required maxlength="2000" style="min-height: 130px;"></textarea>
+      </div>
+
+      <div class="field">
+        <div class="field-head">
+          <label for="editTagsInput">2 Topic Hashtags (comma-separated — #tortugademente #news #noticias added automatically)</label>
+        </div>
+        <input id="editTagsInput" type="text" placeholder="e.g., lisboa, transportes" maxlength="60" />
+      </div>
+
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
         <button type="button" id="cancelEditBtn" class="btn btn-sm">Cancel</button>
-        <button type="submit" id="saveEditBtn" class="btn btn-mint btn-sm">Re-Render Card →</button>
+        <button type="submit" id="saveEditBtn" class="btn btn-mint btn-sm">Save & Re-Render Card →</button>
       </div>
     </form>
   </div>
 
+  <!-- RED FROSTED-GLASS PERMANENT DELETE MODAL -->
+  <div id="deleteModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="delete-modal-box">
+      <div class="delete-strip" aria-hidden="true"></div>
+      <div class="delete-body">
+        <div class="mono" style="color: var(--danger); font-size: 0.74rem; letter-spacing: 0.08em;">⚠️ IRREVERSIBLE DATABASE ACTION</div>
+        <h3 style="font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 1.4rem; line-height: 1.1;">Delete this article forever?</h3>
+        <p style="font-size: 0.9rem; color: #E4E4E7;">
+          This will permanently erase <strong id="deleteTargetHeadline" style="color: var(--ink);"></strong> and its metrics from Supabase. It will <strong>not</strong> be sent to the Hall of Shame and cannot be recovered.
+        </p>
+        <input type="hidden" id="deleteDraftId" />
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:6px;">
+          <button type="button" id="cancelDeleteBtn" class="btn btn-sm">Cancel</button>
+          <button type="button" id="confirmDeleteBtn" class="btn btn-danger btn-sm">Delete Forever</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- EXPANDABLE TOAST POPUP -->
   <div id="toast" class="toast hidden"></div>
 
   <script type="module" src="/app.js"></script>

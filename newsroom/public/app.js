@@ -6,7 +6,7 @@
 /*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
 /*                                                   ███████░░░░███████       */
 /*   Created: 2026/12/12 18:18:12 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
-/*   Updated: 2026/12/12 18:18:48 by Mapache            ▒ ░██  ██░ ▒          */
+/*   Updated: 2026/12/13 12:57:14 by Mapache            ▒ ░██  ██░ ▒          */
 /*                                                         ██████             */
 /*                                                                            */
 /* ************************************************************************** */
@@ -25,21 +25,18 @@ const CAT_STYLE = {
   'Espetáculo':     { color: '#FFE600', ink: '#09090B' }
 };
 
-const REJECT_BUTTONS = [
-  { label: '😴 Not Funny',     value: 'Sem Piada' },
-  { label: '🗣️ Bad Tone',      value: 'Calão / Tom Desadequado' },
-  { label: '⚠️ Too Fake News', value: 'Demasiado Fake News' },
-  { label: '📰 Bad Topic',     value: 'Tema Mau' }
-];
-
 let currentSession = null;
 let systemState = null;
 let allDrafts = [];
 let telemetry = null;
 let accountMetrics = [];
+let notifications = [];
 let proposals = [];
 let activePlaybook = null;
 let adminUsers = [];
+let selectedPreviewId = null;
+let activeJobId = null;
+let jobPollTimer = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -69,14 +66,56 @@ function fmtLisbon(iso) {
   }
 }
 
+function formatTagLine(tags) {
+  const clean = (Array.isArray(tags) ? tags : [])
+    .map(t => String(t || '').trim().toLowerCase().replace(/^#+/, ''))
+    .filter(t => t && !['tortugademente', 'news', 'noticias'].includes(t))
+    .slice(0, 2);
+  return [...clean.map(t => '#' + t), '#tortugademente', '#news', '#noticias'].join(' ');
+}
+
+function buildSocialPreview(d) {
+  const siteUrl = (cfg.publicSiteUrl || 'https://tortugademente.pages.dev').replace(/\/+$/, '');
+  const edText = d.edition_number != null
+    ? `ed. #${String(d.edition_number).padStart(4, '0')}`
+    : 'ed. #XXXX (stamped on publish)';
+  const linkUrl = d.edition_number != null
+    ? `${siteUrl}/?ed=${d.edition_number}`
+    : `${siteUrl}/?ed=XXXX`;
+  const caption = (d.social_caption || d.ig_caption || '').trim();
+  const tagLine = formatTagLine(d.hashtags);
+  return { caption, linkUrl, tagLine, edText };
+}
+
+// =========================================================================
+// EXPANDABLE TOAST POPUP WITH ERROR DROPDOWN ARROW
+// =========================================================================
 let toastTimer;
-function showToast(msg, isErr = false) {
+function showToast(msg, isErr = false, details = '') {
   const el = $('toast');
-  el.textContent = msg;
   el.classList.toggle('err', isErr);
+  el.innerHTML = `
+    <div class="toast-row">
+      <span>${esc(msg)}</span>
+      <div style="display:flex; gap:4px;">
+        ${details ? `<button type="button" class="toast-toggle" id="toastExpandBtn" title="Show full error details">▾</button>` : ''}
+        <button type="button" class="toast-toggle" id="toastCloseBtn">✕</button>
+      </div>
+    </div>
+    ${details ? `<pre id="toastDetailPre" class="toast-detail hidden">${esc(details)}</pre>` : ''}
+  `;
   el.classList.remove('hidden');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add('hidden'), 4500);
+
+  $('toastCloseBtn')?.addEventListener('click', () => el.classList.add('hidden'));
+  $('toastExpandBtn')?.addEventListener('click', () => {
+    const pre = $('toastDetailPre');
+    const isHidden = pre.classList.toggle('hidden');
+    $('toastExpandBtn').textContent = isHidden ? '▾' : '▴';
+    clearTimeout(toastTimer);
+  });
+
+  toastTimer = setTimeout(() => el.classList.add('hidden'), isErr ? 9000 : 4500);
 }
 
 async function apiFetch(path, opts = {}) {
@@ -90,11 +129,14 @@ async function apiFetch(path, opts = {}) {
     }
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.details = data.details ? JSON.stringify(data.details, null, 2) : data.error || '';
+    throw err;
+  }
   return data;
 }
 
-// Compute next even Lisbon hour slot (or +5 min if queue is empty / publishSoon)
 function computeNextSlot(existingQueued, publishSoon = false) {
   const now = new Date();
   if (publishSoon || existingQueued.length === 0) {
@@ -106,7 +148,6 @@ function computeNextSlot(existingQueued, publishSoon = false) {
   );
   const candidate = new Date(latestMs + 60 * 60 * 1000);
   candidate.setMinutes(0, 0, 0);
-  // Advance to next even hour in Europe/Lisbon
   for (let i = 0; i < 6; i++) {
     const lisbonHour = Number(
       new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Lisbon', hour: '2-digit', hour12: false }).format(candidate)
@@ -120,21 +161,101 @@ function computeNextSlot(existingQueued, publishSoon = false) {
 }
 
 // =========================================================================
+// LIVE PRODUCTION PIPELINE TRACKER (REAL-TIME N8N STAGES)
+// =========================================================================
+function renderPipelineJob(job) {
+  const bar = $('pipelineBar');
+  if (!job) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  const stages = Array.isArray(job.stages) ? job.stages : [];
+  const n8nUrl = cfg.n8nUiUrl || 'http://localhost:5678';
+  const statusIcon = job.status === 'completed' ? '✅' : job.status === 'failed' ? '❌' : '⏳';
+
+  bar.innerHTML = `
+    <div class="pipeline-box ${esc(job.status)}">
+      <div class="pipeline-head">
+        <div>
+          <strong>${statusIcon} PIPELINE: ${esc(job.job_type.toUpperCase())}</strong>
+          <span style="color:var(--muted); margin-left:8px;">${esc(job.summary || job.status)}</span>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <a href="${esc(n8nUrl)}/home/executions" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Open n8n Executions ↗</a>
+          ${job.status !== 'running' ? `<button type="button" id="dismissJobBtn" class="btn btn-sm">Dismiss</button>` : ''}
+        </div>
+      </div>
+      <div class="pipeline-nodes">
+        ${stages.map((s, idx) => `
+          ${idx > 0 ? '<span class="pnode-arrow">→</span>' : ''}
+          <span class="pnode ${esc(s.status || 'pending')}" title="${esc(s.detail || '')}">
+            ${s.status === 'done' ? '✓' : s.status === 'failed' ? '✕' : s.status === 'running' ? '●' : '○'} ${esc(s.label)}
+          </span>
+        `).join('')}
+      </div>
+      ${job.error_message ? `
+        <details style="font-family:'IBM Plex Mono',monospace; font-size:0.74rem; color:var(--danger);">
+          <summary style="cursor:pointer;">Error: ${esc(job.error_message)} ▾</summary>
+          <pre class="notif-details">${esc(job.error_details || job.error_message)}</pre>
+        </details>
+      ` : ''}
+    </div>
+  `;
+
+  $('dismissJobBtn')?.addEventListener('click', () => {
+    activeJobId = null;
+    bar.classList.add('hidden');
+  });
+}
+
+function startJobPolling(jobId, initialJob = null) {
+  activeJobId = jobId;
+  if (initialJob) renderPipelineJob(initialJob);
+  if (jobPollTimer) clearInterval(jobPollTimer);
+  if (!jobId) return;
+
+  jobPollTimer = setInterval(async () => {
+    if (!activeJobId) return clearInterval(jobPollTimer);
+    const { data, error } = await supabase
+      .from('pipeline_jobs')
+      .select('*')
+      .eq('id', activeJobId)
+      .single();
+    if (error || !data) return;
+    renderPipelineJob(data);
+
+    if (data.status === 'completed' || data.status === 'failed') {
+      clearInterval(jobPollTimer);
+      jobPollTimer = null;
+      if (data.status === 'completed') {
+        showToast(`✅ ${data.summary || data.job_type + ' completed!'}`, false);
+      } else {
+        showToast(`❌ ${data.error_message || data.job_type + ' failed'}`, true, data.error_details || data.error_message);
+      }
+      await loadAllData();
+    }
+  }, 1500);
+}
+
+// =========================================================================
 // DATA LOADING
 // =========================================================================
 async function loadAllData() {
   try {
-    const [stateRes, draftsRes, acctRes, propRes, pbRes, usersRes, teleRes] = await Promise.all([
+    const [stateRes, draftsRes, acctRes, notifRes, propRes, pbRes, usersRes, jobsRes, teleRes] = await Promise.all([
       supabase.from('system_state').select('*').eq('id', 1).single(),
       supabase
         .from('drafts')
         .select('*, article:articles(source_url, source_outlet, original_title)')
         .order('created_at', { ascending: false })
-        .limit(150),
+        .limit(180),
       supabase.from('account_metrics').select('*').order('captured_at', { ascending: false }).limit(50),
+      supabase.from('system_notifications').select('*').order('created_at', { ascending: false }).limit(20),
       supabase.from('playbook_proposals').select('*').order('created_at', { ascending: false }).limit(10),
       supabase.from('editorial_playbook').select('*').eq('is_active', true).order('version', { ascending: false }).limit(1),
       supabase.from('admin_users').select('*').order('added_at', { ascending: true }),
+      supabase.from('pipeline_jobs').select('*').eq('status', 'running').order('created_at', { ascending: false }).limit(1),
       apiFetch('/api/telemetry').catch(e => ({ error: e.message }))
     ]);
 
@@ -142,19 +263,26 @@ async function loadAllData() {
     systemState = stateRes.data;
     allDrafts = draftsRes.data || [];
     accountMetrics = acctRes.data || [];
+    notifications = notifRes.data || [];
     proposals = propRes.data || [];
     activePlaybook = (pbRes.data || [])[0] || null;
     adminUsers = usersRes.data || [];
     telemetry = teleRes;
 
+    const runningJob = (jobsRes.data || [])[0];
+    if (runningJob && !activeJobId) {
+      startJobPolling(runningJob.id, runningJob);
+    }
+
     renderTopbar();
-    renderPendingDrafts();
+    renderDrafts();
     renderBacklog();
-    renderQueueAndPublished();
-    renderTelemetryAndAccounts();
+    renderQueueAndPreview();
+    renderMetricsAndAccounts();
+    renderNotifications();
     renderBrainTab();
   } catch (err) {
-    showToast(`Load error: ${err.message}`, true);
+    showToast(`Load error: ${err.message}`, true, err.details || err.stack || err.message);
   }
 }
 
@@ -165,52 +293,69 @@ function renderTopbar() {
   btn.classList.toggle('active', !paused);
   btn.textContent = paused ? '🛑 PAUSED (KILL-SWITCH)' : '● SYSTEM ACTIVE';
 
-  const pending = allDrafts.filter(d => d.approval_status === 'pending');
+  $('openN8nLink').href = cfg.n8nUiUrl || 'http://localhost:5678';
+
+  const pending = allDrafts.filter(d => d.approval_status === 'pending' && d.queue_status !== 'queued');
   const backlog = allDrafts.filter(
     d => d.edition_number == null &&
       ['pending', 'approved', 'edited_approved'].includes(d.approval_status) &&
-      d.queue_status !== 'queued' && d.queue_status !== 'publishing' && d.queue_status !== 'published'
+      !['queued', 'publishing', 'published'].includes(d.queue_status)
   );
-  const queued = allDrafts.filter(d => ['queued', 'publishing'].includes(d.queue_status));
+  const queued = allDrafts.filter(d => ['queued', 'publishing'].includes(d.queue_status) && d.approval_status !== 'published');
+  const errNotifs = notifications.filter(n => n.level === 'error').length;
 
   $('cntDrafts').textContent = pending.length;
   $('cntBacklog').textContent = backlog.length;
   $('cntQueue').textContent = queued.length;
+  $('cntNotifs').textContent = notifications.length;
+  $('cntNotifs').classList.toggle('err', errNotifs > 0);
   $('nextEditionLabel').textContent = `Next Edition: #${String(systemState?.next_edition_number || 1).padStart(4, '0')}`;
 }
 
 function buildDraftCard(d, isBacklog = false) {
   const cs = CAT_STYLE[d.category] || { color: '#00FF8C', ink: '#09090B' };
   const headline = d.edited_headline || d.ai_headline || '(Untitled)';
-  const caption = d.social_caption || d.ig_caption || d.lead_paragraph || '';
-  const fullBody = d.full_article_body || d.lead_paragraph || '';
-  const tags = Array.isArray(d.hashtags) && d.hashtags.length
-    ? [...new Set([...d.hashtags.map(t => (t.startsWith('#') ? t : '#' + t)), '#tortugademente', '#news', '#noticias'])].join(' ')
-    : '#tortugademente #news #noticias';
+  const fullBody = (d.full_article_body || d.lead_paragraph || '').trim();
+  const social = buildSocialPreview(d);
   const sourceUrl = d.article?.source_url || '';
   const sourceOutlet = d.article?.source_outlet || 'Manual Prompt';
 
   return `
     <article class="draft-card" style="--cat-color:${cs.color}; --cat-ink:${cs.ink};">
-      ${d.card_image_url ? `
-        <div class="draft-media">
-          <img src="${esc(d.card_image_url)}?t=${Date.now()}" alt="${esc(headline)}" loading="lazy" />
-        </div>
-      ` : ''}
+      <div class="draft-media">
+        ${d.card_image_url ? `
+          <img src="${esc(d.card_image_url)}?v=${encodeURIComponent(d.updated_at || d.created_at || '')}"
+               alt=""
+               loading="lazy"
+               onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');" />
+          <div class="img-broken-badge hidden">
+            <span>⚠️ Corrupt or missing card JPEG</span>
+            <span style="color:var(--muted);">Click Edit → Reroll Image to regenerate cleanly</span>
+          </div>
+        ` : `<div class="img-broken-badge"><span>No card rendered yet</span></div>`}
+      </div>
       <div class="draft-body">
         <div class="meta-row">
           <span class="cat-pill">${esc(d.category)}</span>
           <span class="status-badge">${esc(d.approval_status)}${d.is_manual_priority ? ' ★' : ''}</span>
         </div>
         <h3 class="draft-headline">${esc(headline)}</h3>
-        <div class="draft-copy"><strong>Social:</strong> ${esc(caption)}</div>
+
+        <div class="social-box">
+          <div class="mono" style="font-size:0.68rem; color:var(--muted); margin-bottom:4px;">SOCIAL CAPTION PREVIEW</div>
+          <div>${esc(social.caption)}</div>
+          <div style="margin-top:5px; color:var(--cyan); font-size:0.74rem;">${esc(social.linkUrl)}</div>
+          <div class="social-meta-line">${esc(social.tagLine)}</div>
+          <div class="social-ed-line">${esc(social.edText)}</div>
+        </div>
+
         <details style="font-size:0.8rem; color:var(--muted);">
-          <summary class="mono" style="cursor:pointer; color:var(--cyan);">Full Website Article</summary>
+          <summary class="mono" style="cursor:pointer; color:var(--cyan);">Full Website Article (no hashtags)</summary>
           <p class="draft-copy" style="margin-top:6px;">${esc(fullBody)}</p>
         </details>
-        <div class="draft-tags">${esc(tags)}</div>
+
         <div class="mono" style="font-size:0.7rem; color:var(--muted);">
-          Source: ${sourceUrl ? `<a href="${esc(sourceUrl)}" target="_blank" style="color:var(--ink);">${esc(sourceOutlet)} ↗</a>` : esc(sourceOutlet)} · ${fmtLisbon(d.created_at)}
+          Source: ${/^https?:\/\//i.test(sourceUrl) ? `<a href="${esc(sourceUrl)}" target="_blank" style="color:var(--ink);">${esc(sourceOutlet)} ↗</a>` : esc(sourceOutlet)} · ${fmtLisbon(d.created_at)}
         </div>
 
         <div class="action-row">
@@ -218,25 +363,24 @@ function buildDraftCard(d, isBacklog = false) {
             ${isBacklog ? '🚀 Publish in 5m' : '✅ Approve'}
           </button>
           ${isBacklog ? `<button class="btn btn-cyan btn-sm js-approve" data-id="${d.id}" data-soon="false">🗓️ Enqueue</button>` : ''}
-          <button class="btn btn-sm js-edit" data-id="${d.id}" data-headline="${esc(headline)}">✏️ Edit</button>
-          <button class="btn btn-warn btn-sm js-reroll" data-id="${d.id}">🔄 Reroll</button>
+          <button class="btn btn-sm js-edit-bay" data-id="${d.id}">🎛️ Edit / Reroll</button>
         </div>
 
-        <div class="reject-row">
-          ${REJECT_BUTTONS.map(r => `
-            <button class="btn btn-sm js-reject" data-id="${d.id}" data-reason="${esc(r.value)}">${r.label}</button>
-          `).join('')}
+        <div class="danger-row">
+          <button class="btn btn-sm js-reject-hos" data-id="${d.id}" data-tip="Send to Hall of Shame as comedy/execution flop (topic is NOT penalized)">👎 Reject</button>
+          <button class="btn btn-sm js-bad-topic" data-id="${d.id}" data-tip="Dismiss topic without adding to Hall of Shame">📰 Bad Topic</button>
+          <button class="btn btn-danger btn-sm js-delete-open" data-id="${d.id}" data-headline="${esc(headline)}" data-tip="Delete permanently from database">🗑️</button>
         </div>
       </div>
     </article>
   `;
 }
 
-function renderPendingDrafts() {
+function renderDrafts() {
   const pending = allDrafts.filter(d => d.approval_status === 'pending' && d.queue_status !== 'queued');
   $('draftsGrid').innerHTML = pending.length
     ? pending.map(d => buildDraftCard(d, false)).join('')
-    : `<div class="empty-box" style="grid-column:1/-1;">No pending drafts right now. Click <strong>⚡ Generate Batch (2)</strong> or open <strong>+ Manual Studio</strong>.</div>`;
+    : `<div class="empty-box" style="grid-column:1/-1;">No pending drafts right now. Click <strong>⚡ Generate Batch (2)</strong> or open <strong>Studio</strong>.</div>`;
 }
 
 function renderBacklog() {
@@ -250,54 +394,140 @@ function renderBacklog() {
     : `<div class="empty-box" style="grid-column:1/-1;">Zero unpublished backlog drafts sitting idle in Supabase.</div>`;
 }
 
-function renderQueueAndPublished() {
-  const active = allDrafts
-    .filter(d => ['queued', 'publishing', 'cancelled'].includes(d.queue_status) && d.approval_status !== 'published')
-    .sort((a, b) => new Date(a.scheduled_for || 0) - new Date(b.scheduled_for || 0));
+// =========================================================================
+// QUEUE (NO CANCELLED CLUTTER + SPLIT PREVIEW + FAILED PLATFORM RETRY)
+// =========================================================================
+function renderSitePreview(d) {
+  const pane = $('queuePreviewPane');
+  if (!d) {
+    pane.innerHTML = `<div class="empty-box">No queued or published articles to preview yet.</div>`;
+    return;
+  }
+  const cs = CAT_STYLE[d.category] || { color: '#00FF8C', ink: '#09090B' };
+  const headline = d.edited_headline || d.ai_headline || '(Untitled)';
+  const fullBody = (d.full_article_body || d.lead_paragraph || '').trim();
+  const social = buildSocialPreview(d);
+  const edLabel = d.edition_number != null ? '#' + String(d.edition_number).padStart(4, '0') : 'DRAFT';
+  const sourceOutlet = d.article?.source_outlet || 'TorTuga Demente';
+  const isUnpublished = d.approval_status !== 'published';
 
-  $('activeQueueList').innerHTML = active.length
-    ? active.map(d => {
-        const headline = d.edited_headline || d.ai_headline;
-        const dtVal = d.scheduled_for ? new Date(d.scheduled_for).toISOString().slice(0, 16) : '';
-        return `
-          <div class="queue-row">
-            <img class="queue-thumb" src="${esc(d.card_image_url || '')}" alt="" />
-            <div>
-              <div class="meta-row" style="justify-content:flex-start; gap:8px;">
-                <span class="status-badge status-${esc(d.queue_status)}">${esc(d.queue_status)}</span>
-                <span class="mono" style="color:var(--mint);">${esc(d.category)}</span>
-                ${d.is_manual_priority ? '<span class="mono" style="color:var(--warn);">★ PRIORITY</span>' : ''}
-              </div>
-              <div style="font-weight:700; margin:4px 0;">${esc(headline)}</div>
-              <div class="mono" style="font-size:0.72rem; color:var(--muted);">Scheduled (Lisbon): ${fmtLisbon(d.scheduled_for)}</div>
-              ${d.publish_error ? `<div class="mono" style="font-size:0.72rem; color:var(--danger); margin-top:4px;">Error: ${esc(d.publish_error)}</div>` : ''}
-            </div>
-            <div class="queue-actions" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
-              <input type="datetime-local" class="js-reschedule-input" data-id="${d.id}" value="${dtVal}" style="width:185px; padding:5px;" />
-              <button class="btn btn-sm js-reschedule" data-id="${d.id}">Save Time</button>
-              <button class="btn btn-sm js-toggle-prio" data-id="${d.id}" data-prio="${!d.is_manual_priority}">
-                ${d.is_manual_priority ? 'Unpin' : '★ Pin'}
-              </button>
-              <button class="btn btn-danger btn-sm js-unqueue" data-id="${d.id}">Cancel</button>
-            </div>
-          </div>
-        `;
-      }).join('')
-    : `<div class="empty-box">Publishing queue is empty.</div>`;
+  pane.innerHTML = `
+    <article class="site-preview-card" style="--cat-color:${cs.color}; --cat-ink:${cs.ink};">
+      <div class="draft-media">
+        ${d.card_image_url ? `<img src="${esc(d.card_image_url)}?v=${encodeURIComponent(d.updated_at || d.created_at || '')}" alt="" />` : ''}
+      </div>
+      <div class="site-preview-strip"></div>
+      <div class="draft-body">
+        <div class="meta-row">
+          <span class="cat-pill">${esc(d.category)}</span>
+          <span class="status-badge status-published">${edLabel}</span>
+        </div>
+        <h3 class="draft-headline">${esc(headline)}</h3>
+        <p class="draft-copy">${esc(fullBody)}</p>
+        <div style="margin-top:4px;">
+          <span class="site-preview-btn">Fonte: ${esc(sourceOutlet)} ↗</span>
+        </div>
+        <div class="social-box" style="margin-top:8px;">
+          <div class="mono" style="font-size:0.68rem; color:var(--muted); margin-bottom:4px;">SOCIAL POST CAPTION</div>
+          <div>${esc(social.caption)}</div>
+          <div style="margin-top:4px; color:var(--cyan); font-size:0.73rem;">${esc(social.linkUrl)}</div>
+          <div class="social-meta-line">${esc(social.tagLine)}</div>
+          <div class="social-ed-line">${esc(social.edText)}</div>
+        </div>
+        ${isUnpublished ? `
+          <button type="button" class="btn btn-mint btn-sm js-edit-bay" data-id="${d.id}" style="margin-top:6px;">
+            🎛️ Open Editing Bay (Pauses Queue Clock)
+          </button>
+        ` : ''}
+      </div>
+    </article>
+  `;
+}
+
+function buildPlatformStatusPills(d) {
+  const siteUrl = (cfg.publicSiteUrl || 'https://tortugademente.pages.dev').replace(/\/+$/, '');
+  const errs = d.platform_errors || {};
+  const pills = [
+    `<a class="plink" href="${esc(siteUrl)}/?ed=${d.edition_number}" target="_blank">WEB ↗</a>`
+  ];
+
+  const targets = [
+    { key: 'ig_feed',  label: 'IG FEED',  ok: Boolean(d.ig_media_id),      url: d.ig_permalink,       enabled: Boolean(systemState?.ig_user_id) },
+    { key: 'ig_story', label: 'IG STORY', ok: Boolean(d.ig_story_id),      url: null,                 enabled: Boolean(systemState?.ig_user_id && systemState?.ig_story_enabled) },
+    { key: 'fb_feed',  label: 'FB FEED',  ok: Boolean(d.fb_post_id),       url: d.fb_permalink,       enabled: Boolean(systemState?.fb_page_id) },
+    { key: 'fb_story', label: 'FB STORY', ok: Boolean(d.fb_story_id),      url: null,                 enabled: Boolean(systemState?.fb_page_id && systemState?.fb_story_enabled) },
+    { key: 'threads',  label: 'THREADS',  ok: Boolean(d.threads_post_id),  url: d.threads_permalink,  enabled: Boolean(systemState?.threads_user_id) },
+    { key: 'linkedin', label: 'LINKEDIN', ok: Boolean(d.linkedin_post_id), url: d.linkedin_permalink, enabled: Boolean(systemState?.linkedin_enabled) },
+    { key: 'tiktok',   label: 'TIKTOK',   ok: Boolean(d.tiktok_publish_id),url: null,                 enabled: Boolean(systemState?.tiktok_enabled) }
+  ];
+
+  for (const t of targets) {
+    if (t.ok) {
+      pills.push(t.url
+        ? `<a class="plink" href="${esc(t.url)}" target="_blank">${t.label} ↗</a>`
+        : `<span class="plink">${t.label} ✓</span>`);
+    } else if (errs[t.key] || t.enabled) {
+      const tip = errs[t.key] ? `Failed: ${errs[t.key]} — click to retry` : `Not published yet — click to retry`;
+      pills.push(`<button type="button" class="plink-fail js-retry-platform" data-id="${d.id}" data-platform="${t.key}" data-tip="${esc(tip)}">${t.label} ✕ ↻</button>`);
+    }
+  }
+  return pills.join('');
+}
+
+function renderQueueAndPreview() {
+  const active = allDrafts
+    .filter(d => ['queued', 'publishing'].includes(d.queue_status) && d.approval_status !== 'published')
+    .sort((a, b) => Number(Boolean(b.is_manual_priority)) - Number(Boolean(a.is_manual_priority)) || new Date(a.scheduled_for || 0) - new Date(b.scheduled_for || 0));
 
   const published = allDrafts
     .filter(d => d.approval_status === 'published' && d.edition_number != null)
     .sort((a, b) => Number(b.edition_number) - Number(a.edition_number))
     .slice(0, 25);
 
-  const siteUrl = cfg.publicSiteUrl || 'https://tortugademente.pages.dev';
+  let previewDraft = allDrafts.find(d => d.id === selectedPreviewId);
+  if (!previewDraft) previewDraft = active[0] || published[0] || null;
+  selectedPreviewId = previewDraft?.id || null;
+
+  $('activeQueueList').innerHTML = active.length
+    ? active.map(d => {
+        const headline = d.edited_headline || d.ai_headline;
+        const dtVal = d.scheduled_for ? new Date(d.scheduled_for).toISOString().slice(0, 16) : '';
+        const isPausedEdit = Boolean(d.editing_paused_at);
+        return `
+          <div class="queue-row ${d.id === selectedPreviewId ? 'selected' : ''}">
+            <img class="queue-thumb" src="${esc(d.card_image_url || '')}" alt="" />
+            <div>
+              <div class="meta-row" style="justify-content:flex-start; gap:8px;">
+                <span class="status-badge status-${esc(d.queue_status)}">${esc(d.queue_status)}</span>
+                <span class="mono" style="color:var(--mint);">${esc(d.category)}</span>
+                ${d.is_manual_priority ? '<span class="mono" style="color:var(--warn);">★ PINNED</span>' : ''}
+                ${isPausedEdit ? '<span class="status-badge status-warn">⏸ EDITING</span>' : ''}
+              </div>
+              <div style="font-weight:700; margin:4px 0;">${esc(headline)}</div>
+              <div class="mono" style="font-size:0.72rem; color:var(--muted);">Scheduled (Lisbon): ${fmtLisbon(d.scheduled_for)}</div>
+              ${d.publish_error ? `<div class="mono" style="font-size:0.72rem; color:var(--danger); margin-top:4px;">Error: ${esc(d.publish_error)}</div>` : ''}
+              <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:8px;">
+                <button class="btn btn-sm js-preview-queue" data-id="${d.id}">👁️ Preview</button>
+                <button class="btn btn-mint btn-sm js-edit-bay" data-id="${d.id}" data-tip="Open Editing Bay — pauses the countdown clock while editing">🎛️ Edit</button>
+                <input type="datetime-local" class="js-reschedule-input" data-id="${d.id}" value="${dtVal}" style="width:175px; padding:4px 6px; font-size:0.76rem;" />
+                <button class="btn btn-sm js-reschedule" data-id="${d.id}" data-tip="Save the new scheduled date & time (UTC/Lisbon) for this queued post">Save Time</button>
+                <button class="btn btn-sm js-toggle-prio" data-id="${d.id}" data-prio="${!d.is_manual_priority}" data-tip="Priority Pin: moves this post ahead of normal scheduled posts in the queue">
+                  ${d.is_manual_priority ? 'Unpin' : '★ Pin'}
+                </button>
+                <button class="btn btn-danger btn-sm js-unqueue" data-id="${d.id}" data-tip="Remove from queue and return to Drafts">Remove</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('')
+    : `<div class="empty-box">Publishing queue is empty.</div>`;
 
   $('publishedList').innerHTML = published.length
     ? published.map(d => {
         const ed = '#' + String(d.edition_number).padStart(4, '0');
         const headline = d.edited_headline || d.ai_headline;
         return `
-          <div class="queue-row">
+          <div class="queue-row ${d.id === selectedPreviewId ? 'selected' : ''}">
             <img class="queue-thumb" src="${esc(d.card_image_url || '')}" alt="" />
             <div>
               <div class="meta-row" style="justify-content:flex-start; gap:8px;">
@@ -305,28 +535,22 @@ function renderQueueAndPublished() {
                 <span class="mono" style="color:var(--mint);">${esc(d.category)}</span>
                 <span class="mono" style="color:var(--muted);">${fmtLisbon(d.published_at)}</span>
                 <span class="mono" style="color:var(--warn);">Virality: ${Number(d.virality_score || 0).toFixed(1)}</span>
+                <button class="btn btn-sm js-preview-queue" data-id="${d.id}" style="margin-left:auto;">👁️ Preview</button>
               </div>
               <div style="font-weight:700; margin:4px 0;">${esc(headline)}</div>
-              <div class="platform-links">
-                <a class="plink" href="${esc(siteUrl)}/?ed=${d.edition_number}" target="_blank">WEB ↗</a>
-                ${d.ig_permalink ? `<a class="plink" href="${esc(d.ig_permalink)}" target="_blank">IG FEED ↗</a>` : ''}
-                ${d.ig_story_id ? `<span class="plink">IG STORY ✓</span>` : ''}
-                ${d.fb_permalink ? `<a class="plink" href="${esc(d.fb_permalink)}" target="_blank">FB FEED ↗</a>` : ''}
-                ${d.fb_story_id ? `<span class="plink">FB STORY ✓</span>` : ''}
-                ${d.threads_permalink ? `<a class="plink" href="${esc(d.threads_permalink)}" target="_blank">THREADS ↗</a>` : ''}
-                ${d.linkedin_permalink ? `<a class="plink" href="${esc(d.linkedin_permalink)}" target="_blank">LINKEDIN ↗</a>` : ''}
-                ${d.tiktok_publish_id ? `<span class="plink">TIKTOK DRAFT ✓</span>` : ''}
-              </div>
-              ${d.publish_error ? `<div class="mono" style="font-size:0.7rem; color:var(--orange); margin-top:4px;">Partial warnings: ${esc(d.publish_error)}</div>` : ''}
+              <div class="platform-links">${buildPlatformStatusPills(d)}</div>
             </div>
-            <div></div>
           </div>
         `;
       }).join('')
     : `<div class="empty-box">No published editions yet.</div>`;
+
+  renderSitePreview(previewDraft);
 }
 
-// SVG Ring Chart Builder (shows SPACE LEFT % cleanly)
+// =========================================================================
+// METRICS (RING CHARTS + ACCURATE LINKEDIN / TIKTOK STATUS)
+// =========================================================================
 function buildRingCard({ title, leftPct, primaryLabel, detail, color }) {
   const clamped = Math.max(0, Math.min(100, Number(leftPct || 0)));
   const r = 48;
@@ -354,7 +578,7 @@ function buildRingCard({ title, leftPct, primaryLabel, detail, color }) {
   `;
 }
 
-function renderTelemetryAndAccounts() {
+function renderMetricsAndAccounts() {
   const svc = telemetry?.services || {};
   $('servicePills').innerHTML = [
     ['n8n', svc.n8n], ['satori', svc.satori], ['newsroom', svc.newsroom]
@@ -376,57 +600,31 @@ function renderTelemetryAndAccounts() {
   const orLeftPct = or.total_credits ? (or.remaining_credits / or.total_credits) * 100 : (or.configured ? 100 : 0);
 
   $('ringsGrid').innerHTML = [
-    buildRingCard({
-      title: 'VPS NVMe Disk',
-      leftPct: diskLeftPct,
-      primaryLabel: `${fmtBytes(disk.free_bytes)} free`,
-      detail: `${fmtBytes(disk.used_bytes)} / ${fmtBytes(disk.total_bytes)} used`,
-      color: '#00FF8C'
-    }),
-    buildRingCard({
-      title: 'VPS RAM Memory',
-      leftPct: ramLeftPct,
-      primaryLabel: `${fmtBytes(ram.free_bytes)} free`,
-      detail: `${fmtBytes(ram.used_bytes)} / ${fmtBytes(ram.total_bytes)} used`,
-      color: '#00E5FF'
-    }),
-    buildRingCard({
-      title: 'Supabase Postgres',
-      leftPct: dbLeftPct,
-      primaryLabel: `${fmtBytes(dbLeftBytes)} left`,
-      detail: `${fmtBytes(sb.db_used_bytes)} / ${fmtBytes(sb.db_limit_bytes || 524288000)}`,
-      color: '#C433FF'
-    }),
-    buildRingCard({
-      title: 'Supabase Storage',
-      leftPct: stLeftPct,
-      primaryLabel: `${fmtBytes(stLeftBytes)} left`,
-      detail: `${fmtBytes(sb.storage_used_bytes)} (${sb.storage_file_count || 0} files)`,
-      color: '#FF8800'
-    }),
-    buildRingCard({
-      title: 'OpenRouter Credit',
-      leftPct: orLeftPct,
-      primaryLabel: or.configured && or.remaining_credits != null ? `$${or.remaining_credits.toFixed(2)} left` : 'Check key',
-      detail: or.total_credits != null ? `Spent $${Number(or.total_usage || 0).toFixed(2)} of $${Number(or.total_credits).toFixed(2)}` : (or.error || 'Not configured'),
-      color: '#FFE600'
-    })
+    buildRingCard({ title: 'VPS NVMe Disk', leftPct: diskLeftPct, primaryLabel: `${fmtBytes(disk.free_bytes)} free`, detail: `${fmtBytes(disk.used_bytes)} / ${fmtBytes(disk.total_bytes)} used`, color: '#00FF8C' }),
+    buildRingCard({ title: 'VPS RAM Memory', leftPct: ramLeftPct, primaryLabel: `${fmtBytes(ram.free_bytes)} free`, detail: `${fmtBytes(ram.used_bytes)} / ${fmtBytes(ram.total_bytes)} used`, color: '#00E5FF' }),
+    buildRingCard({ title: 'Supabase Postgres', leftPct: dbLeftPct, primaryLabel: `${fmtBytes(dbLeftBytes)} left`, detail: `${fmtBytes(sb.db_used_bytes)} / ${fmtBytes(sb.db_limit_bytes || 524288000)}`, color: '#C433FF' }),
+    buildRingCard({ title: 'Supabase Storage', leftPct: stLeftPct, primaryLabel: `${fmtBytes(stLeftBytes)} left`, detail: `${fmtBytes(sb.storage_used_bytes)} (${sb.storage_file_count || 0} files)`, color: '#FF8800' }),
+    buildRingCard({ title: 'OpenRouter Credit', leftPct: orLeftPct, primaryLabel: or.configured && or.remaining_credits != null ? `$${or.remaining_credits.toFixed(2)} left` : 'Check key', detail: or.total_credits != null ? `Spent $${Number(or.total_usage || 0).toFixed(2)} of $${Number(or.total_credits).toFixed(2)}` : (or.error || 'Not configured'), color: '#FFE600' })
   ].join('');
 
-  // Latest account snapshot per platform
   const latestByPlatform = {};
   for (const row of accountMetrics) {
     if (!latestByPlatform[row.platform]) latestByPlatform[row.platform] = row;
   }
+  const pubCount = (field) => allDrafts.filter(d => d.approval_status === 'published' && d[field]).length;
 
-  const publishedCount = (field) => allDrafts.filter(d => d.approval_status === 'published' && d[field]).length;
+  const liLinked = Boolean(systemState?.linkedin_enabled && systemState?.linkedin_person_urn && systemState?.linkedin_access_token);
+  const ttTokenOk = Boolean(systemState?.tiktok_enabled && systemState?.tiktok_access_token);
+  const ttVerifyOk = Boolean(telemetry?.tiktok_verify_configured);
+  const ttStatus = ttTokenOk && ttVerifyOk ? 'LINKED' : ttTokenOk ? 'VERIFY URL' : 'OFF';
+  const ttClass = ttTokenOk && ttVerifyOk ? 'status-published' : ttTokenOk ? 'status-warn' : 'status-failed';
 
   const platforms = [
-    { key: 'instagram', name: 'Instagram', accent: '#FF004C', connected: Boolean(systemState?.ig_user_id), published: publishedCount('ig_media_id'), note: 'Feed + Photo Story' },
-    { key: 'facebook',  name: 'Facebook Page', accent: '#1A85FF', connected: Boolean(systemState?.fb_page_id), published: publishedCount('fb_post_id'), note: 'Front Page Feed + Story' },
-    { key: 'threads',   name: 'Threads', accent: '#FAFAFA', connected: Boolean(systemState?.threads_user_id), published: publishedCount('threads_post_id'), note: 'Auto-refreshed 60d token' },
-    { key: 'linkedin',  name: 'LinkedIn', accent: '#00E5FF', connected: Boolean(systemState?.linkedin_enabled && systemState?.linkedin_person_urn), published: publishedCount('linkedin_post_id'), note: 'Personal Profile Posts API' },
-    { key: 'tiktok',    name: 'TikTok', accent: '#00FF8C', connected: Boolean(systemState?.tiktok_enabled && systemState?.tiktok_access_token), published: publishedCount('tiktok_publish_id'), note: 'Photo Draft → Phone Inbox' }
+    { key: 'instagram', name: 'Instagram', accent: '#FF004C', status: systemState?.ig_user_id ? 'LINKED' : 'OFF', cls: systemState?.ig_user_id ? 'status-published' : 'status-failed', published: pubCount('ig_media_id'), note: 'Feed + Photo Story' },
+    { key: 'facebook',  name: 'Facebook Page', accent: '#1A85FF', status: systemState?.fb_page_id ? 'LINKED' : 'OFF', cls: systemState?.fb_page_id ? 'status-published' : 'status-failed', published: pubCount('fb_post_id'), note: 'Front Page Feed + Story' },
+    { key: 'threads',   name: 'Threads', accent: '#FAFAFA', status: systemState?.threads_user_id ? 'LINKED' : 'OFF', cls: systemState?.threads_user_id ? 'status-published' : 'status-failed', published: pubCount('threads_post_id'), note: 'Auto-refreshed 60d token' },
+    { key: 'linkedin',  name: 'LinkedIn', accent: '#00E5FF', status: liLinked ? 'LINKED' : 'OFF', cls: liLinked ? 'status-published' : 'status-failed', published: pubCount('linkedin_post_id'), note: liLinked ? 'Personal Profile Active' : 'Run make sync or refresh OAuth token' },
+    { key: 'tiktok',    name: 'TikTok', accent: '#00FF8C', status: ttStatus, cls: ttClass, published: pubCount('tiktok_publish_id'), note: ttVerifyOk ? 'Photo Draft → Phone Inbox' : 'Pending TikTok URL prefix verification' }
   ];
 
   $('accountsGrid').innerHTML = platforms.map(p => {
@@ -435,7 +633,7 @@ function renderTelemetryAndAccounts() {
       <div class="panel" style="--panel-accent:${p.accent};">
         <div class="meta-row">
           <span style="font-size:0.9rem; color:${p.accent};">${p.name}</span>
-          <span class="status-badge ${p.connected ? 'status-published' : 'status-failed'}">${p.connected ? 'LINKED' : 'OFF'}</span>
+          <span class="status-badge ${p.cls}">${p.status}</span>
         </div>
         <div class="mono" style="font-size:0.7rem; color:var(--muted); margin-top:4px;">${p.note}</div>
         <div class="kpi-list">
@@ -449,6 +647,30 @@ function renderTelemetryAndAccounts() {
   }).join('');
 }
 
+// =========================================================================
+// NOTIFICATIONS LOG (20 MOST RECENT WITH EXPANDABLE DETAILS)
+// =========================================================================
+function renderNotifications() {
+  $('notificationsList').innerHTML = notifications.length
+    ? notifications.map(n => `
+        <div class="notif-item level-${esc(n.level)}">
+          <div class="notif-top">
+            <div>
+              <span class="status-badge ${n.level === 'error' ? 'status-failed' : n.level === 'warning' ? 'status-warn' : 'status-published'}">${esc(n.level)}</span>
+              <span class="mono" style="font-size:0.72rem; color:var(--muted); margin:0 8px;">${esc(n.source)} · ${fmtLisbon(n.created_at)}</span>
+              <div style="font-weight:700; margin-top:4px;">${esc(n.title)}</div>
+            </div>
+            ${n.details ? `<button type="button" class="toast-toggle js-toggle-notif" data-id="${n.id}">▾ Details</button>` : ''}
+          </div>
+          ${n.details ? `<pre id="notif-det-${n.id}" class="notif-details hidden">${esc(n.details)}</pre>` : ''}
+        </div>
+      `).join('')
+    : `<div class="empty-box">No notifications logged yet. All pipeline runs, publish results, and API errors will appear here.</div>`;
+}
+
+// =========================================================================
+// INTELLIGENCE TAB (PLAYBOOK + CURATED HOF / HOS WITH REMOVE BUTTONS)
+// =========================================================================
 function renderBrainTab() {
   const pendingProps = proposals.filter(p => p.status === 'pending');
   $('proposalsWrap').innerHTML = pendingProps.length
@@ -465,24 +687,40 @@ function renderBrainTab() {
           <pre class="mono" style="background:var(--bg); padding:10px; font-size:0.75rem; white-space:pre-wrap; border:1px solid var(--border);">${esc(p.proposed_rules_markdown)}</pre>
         </div>
       `).join('')
-    : `<div class="empty-box">No pending Reflexion playbook proposals. Next automatic review runs Sunday night (or click <strong>Run Reflexion Now</strong>).</div>`;
+    : `<div class="empty-box">No pending Reflexion playbook proposals. Next automatic review runs Sunday night.</div>`;
 
   $('playbookVer').textContent = activePlaybook ? `(v${activePlaybook.version})` : '';
   $('playbookEditor').value = activePlaybook?.rules_markdown || '';
 
   const hof = allDrafts
-    .filter(d => d.approval_status === 'published')
+    .filter(d => d.approval_status === 'published' && !d.exclude_from_hof)
     .sort((a, b) => Number(b.virality_score || 0) - Number(a.virality_score || 0))
-    .slice(0, 3);
+    .slice(0, 5);
+
   const hos = allDrafts
-    .filter(d => d.approval_status === 'rejected' && d.rejection_reason)
-    .slice(0, 3);
+    .filter(d =>
+      !d.exclude_from_hos && (
+        (d.approval_status === 'rejected' && d.rejection_reason && d.rejection_reason !== 'Tema Mau') ||
+        (d.approval_status === 'published' && Number(d.virality_score || 0) > 0 && Number(d.virality_score) < 2.0)
+      )
+    )
+    .slice(0, 5);
 
   $('hofHosWrap').innerHTML = `
     <div class="mono" style="color:var(--mint); font-size:0.74rem;">🏆 TOP PERFORMERS (HALL OF FAME)</div>
-    ${hof.length ? hof.map(d => `<div style="background:var(--bg); padding:8px; border-left:3px solid var(--mint);"><strong>#${String(d.edition_number || 0).padStart(4, '0')}</strong> (${Number(d.virality_score || 0).toFixed(1)}): ${esc(d.edited_headline || d.ai_headline)}</div>`).join('') : '<div class="mono" style="color:var(--muted);">Awaiting published metrics...</div>'}
-    <div class="mono" style="color:var(--danger); font-size:0.74rem; margin-top:8px;">💀 RECENT REJECTIONS (HALL OF SHAME)</div>
-    ${hos.length ? hos.map(d => `<div style="background:var(--bg); padding:8px; border-left:3px solid var(--danger);"><strong>[${esc(d.rejection_reason)}]</strong> ${esc(d.ai_headline)}</div>`).join('') : '<div class="mono" style="color:var(--muted);">No rejected drafts logged yet.</div>'}
+    ${hof.length ? hof.map(d => `
+      <div class="hof-item">
+        <div><strong>#${String(d.edition_number || 0).padStart(4, '0')}</strong> (${Number(d.virality_score || 0).toFixed(1)}): ${esc(d.edited_headline || d.ai_headline)}</div>
+        <button class="btn btn-sm js-remove-hof" data-id="${d.id}" data-tip="Exclude from Hall of Fame">✕</button>
+      </div>
+    `).join('') : '<div class="mono" style="color:var(--muted);">Awaiting published metrics...</div>'}
+    <div class="mono" style="color:var(--danger); font-size:0.74rem; margin-top:8px;">💀 EXECUTION FLOPS (HALL OF SHAME)</div>
+    ${hos.length ? hos.map(d => `
+      <div class="hof-item hos">
+        <div><strong>[Execution Flop]</strong> ${esc(d.ai_headline)}</div>
+        <button class="btn btn-sm js-remove-hos" data-id="${d.id}" data-tip="Remove from Hall of Shame">✕</button>
+      </div>
+    `).join('') : '<div class="mono" style="color:var(--muted);">No Hall of Shame entries logged.</div>'}
   `;
 
   $('adminUsersList').innerHTML = adminUsers.map(u => `
@@ -496,7 +734,142 @@ function renderBrainTab() {
 }
 
 // =========================================================================
-// ACTIONS & EVENT HANDLERS
+// EDITING BAY (CHAR COUNTERS + QUEUE CLOCK PAUSE/RESUME + 3-MODE REROLL)
+// =========================================================================
+function updateCharCounter(inputId, counterId, max) {
+  const len = ($(inputId).value || '').length;
+  const el = $(counterId);
+  el.textContent = `${len} / ${max}`;
+  el.classList.toggle('near', len >= max * 0.85 && len < max);
+  el.classList.toggle('at-max', len >= max);
+}
+
+['editHeadlineInput', 'editCaptionInput', 'editArticleInput'].forEach((id, idx) => {
+  const specs = [['cntHeadline', 110], ['cntCaption', 340], ['cntArticle', 2000]][idx];
+  $(id).addEventListener('input', () => updateCharCounter(id, specs[0], specs[1]));
+});
+
+async function openEditingBay(draftId) {
+  const d = allDrafts.find(x => x.id === draftId);
+  if (!d) return;
+
+  const isQueued = d.queue_status === 'queued' && d.approval_status !== 'published';
+  $('editDraftId').value = d.id;
+  $('editWasQueued').value = isQueued ? '1' : '0';
+  $('editClockBadge').classList.toggle('hidden', !isQueued);
+
+  $('editHeadlineInput').value = (d.edited_headline || d.ai_headline || '').slice(0, 110);
+  $('editCaptionInput').value = (d.social_caption || d.ig_caption || '').slice(0, 340);
+  $('editArticleInput').value = (d.full_article_body || d.lead_paragraph || '').slice(0, 2000);
+  $('editTagsInput').value = (Array.isArray(d.hashtags) ? d.hashtags : []).join(', ');
+
+  updateCharCounter('editHeadlineInput', 'cntHeadline', 110);
+  updateCharCounter('editCaptionInput', 'cntCaption', 340);
+  updateCharCounter('editArticleInput', 'cntArticle', 2000);
+
+  if (isQueued) {
+    await supabase.rpc('pause_draft_for_edit', { p_draft_id: d.id });
+    showToast('⏸ Queue timer paused while editing this post.');
+  }
+
+  $('editModal').classList.remove('hidden');
+  document.body.classList.add('modal-locked');
+}
+
+async function closeEditingBay(resumeClock = true) {
+  const id = $('editDraftId').value;
+  const wasQueued = $('editWasQueued').value === '1';
+  $('editModal').classList.add('hidden');
+  document.body.classList.remove('modal-locked');
+
+  if (resumeClock && wasQueued && id) {
+    const { data } = await supabase.rpc('resume_draft_after_edit', { p_draft_id: id });
+    if (data?.shifted_seconds > 5) {
+      showToast(`▶️ Schedule shifted +${Math.ceil(data.shifted_seconds / 60)}m to ${fmtLisbon(data.scheduled_for)}.`);
+    }
+    await loadAllData();
+  }
+}
+
+$('cancelEditBtn').addEventListener('click', () => closeEditingBay(true));
+
+$('editBayForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = $('editDraftId').value;
+  const tags = $('editTagsInput').value
+    .split(',')
+    .map(t => t.trim().toLowerCase().replace(/^#+/, '').replace(/[^a-z0-9à-ÿ_]/gi, ''))
+    .filter(Boolean)
+    .slice(0, 2);
+
+  $('saveEditBtn').disabled = true;
+  try {
+    const res = await apiFetch('/api/n8n/edit-headline', {
+      method: 'POST',
+      body: JSON.stringify({
+        draft_id: id,
+        new_headline: $('editHeadlineInput').value.trim(),
+        new_social_caption: $('editCaptionInput').value.trim(),
+        new_article_body: $('editArticleInput').value.trim(),
+        new_hashtags: tags
+      })
+    });
+    await closeEditingBay(true);
+    startJobPolling(res.job_id, res.job);
+    showToast('🎛️ Saving edits & re-rendering card...');
+  } catch (err) {
+    showToast(err.message, true, err.details);
+  } finally {
+    $('saveEditBtn').disabled = false;
+  }
+});
+
+document.querySelectorAll('.js-bay-reroll').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const id = $('editDraftId').value;
+    const mode = btn.dataset.mode;
+    try {
+      const res = await apiFetch('/api/n8n/reroll', {
+        method: 'POST',
+        body: JSON.stringify({ draft_id: id, mode })
+      });
+      await closeEditingBay(true);
+      startJobPolling(res.job_id, res.job);
+      showToast(`🔄 Started ${mode.toUpperCase()} reroll...`);
+    } catch (err) {
+      showToast(err.message, true, err.details);
+    }
+  });
+});
+
+// =========================================================================
+// RED FROSTED-GLASS PERMANENT DELETE MODAL
+// =========================================================================
+$('cancelDeleteBtn').addEventListener('click', () => {
+  $('deleteModal').classList.add('hidden');
+  document.body.classList.remove('modal-locked');
+});
+
+$('confirmDeleteBtn').addEventListener('click', async () => {
+  const id = $('deleteDraftId').value;
+  if (!id) return;
+  $('confirmDeleteBtn').disabled = true;
+  try {
+    const { error } = await supabase.rpc('delete_draft_permanently', { p_draft_id: id });
+    if (error) throw error;
+    $('deleteModal').classList.add('hidden');
+    document.body.classList.remove('modal-locked');
+    showToast('🗑️ Article deleted permanently from Supabase.');
+    await loadAllData();
+  } catch (err) {
+    showToast(`Delete failed: ${err.message}`, true, err.message);
+  } finally {
+    $('confirmDeleteBtn').disabled = false;
+  }
+});
+
+// =========================================================================
+// TOPBAR, STUDIO, TABS & DELEGATED EVENTS
 // =========================================================================
 document.querySelectorAll('.tab-btn').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -533,6 +906,7 @@ $('logoutBtn').addEventListener('click', async () => {
 });
 
 $('refreshAllBtn').addEventListener('click', () => loadAllData().then(() => showToast('Synced latest state.')));
+$('refreshNotifsBtn').addEventListener('click', () => loadAllData().then(() => showToast('Notifications reloaded.')));
 
 $('killSwitchBtn').addEventListener('click', async () => {
   const nextPaused = !systemState?.is_paused;
@@ -540,50 +914,44 @@ $('killSwitchBtn').addEventListener('click', async () => {
     .from('system_state')
     .update({ is_paused: nextPaused, paused_reason: nextPaused ? 'Paused from Newsroom Webapp' : null })
     .eq('id', 1);
-  if (error) return showToast(error.message, true);
+  if (error) return showToast(error.message, true, error.message);
   showToast(nextPaused ? '🛑 Pipeline PAUSED globally.' : '🟢 Pipeline RESUMED.');
   await loadAllData();
 });
 
 $('triggerFactoryBtn').addEventListener('click', async () => {
-  const btn = $('triggerFactoryBtn');
-  btn.disabled = true;
-  btn.textContent = '⏳ Running...';
   try {
-    await apiFetch('/api/n8n/trigger-factory', { method: 'POST', body: JSON.stringify({ manual: true }) });
-    showToast('⚡ Visual Factory triggered! Refreshing in a moment...');
-    setTimeout(loadAllData, 4000);
+    const res = await apiFetch('/api/n8n/trigger-factory', { method: 'POST', body: JSON.stringify({ manual: true }) });
+    startJobPolling(res.job_id, res.job);
+    showToast('⚡ Visual Factory triggered! Watching live stages...');
   } catch (err) {
-    showToast(err.message, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '⚡ Generate Batch (2)';
+    showToast(err.message, true, err.details);
   }
 });
 
 $('manualCreateForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const btn = $('studioSubmitBtn');
-  btn.disabled = true;
-  $('studioStatus').textContent = 'Generating satire & rendering card via OpenRouter + Satori...';
+  $('studioSubmitBtn').disabled = true;
   try {
-    await apiFetch('/api/n8n/create', {
+    const res = await apiFetch('/api/n8n/create', {
       method: 'POST',
       body: JSON.stringify({
         prompt: $('studioPrompt').value.trim(),
+        source_name: $('studioSourceName').value.trim() || null,
+        source_url: $('studioSourceUrl').value.trim() || null,
         category: $('studioCategory').value || null,
         is_manual_priority: $('studioPriority').value === 'true'
       })
     });
     $('studioPrompt').value = '';
-    $('studioStatus').textContent = 'Draft created!';
-    showToast('✅ Manual draft generated and added to Pending Drafts.');
-    await loadAllData();
+    $('studioSourceName').value = '';
+    $('studioSourceUrl').value = '';
+    startJobPolling(res.job_id, res.job);
+    showToast('🎬 Studio job started! Watching live production stages...');
   } catch (err) {
-    $('studioStatus').textContent = '';
-    showToast(err.message, true);
+    showToast(err.message, true, err.details);
   } finally {
-    btn.disabled = false;
+    $('studioSubmitBtn').disabled = false;
   }
 });
 
@@ -594,7 +962,6 @@ $('queueAllBacklogBtn').addEventListener('click', async () => {
       !['queued', 'publishing', 'published'].includes(d.queue_status)
   );
   if (!targets.length) return showToast('No approved backlog drafts to queue.');
-
   const queued = allDrafts.filter(d => d.queue_status === 'queued');
   for (const d of targets) {
     const slot = computeNextSlot(queued, queued.length === 0);
@@ -612,21 +979,21 @@ $('queueAllBacklogBtn').addEventListener('click', async () => {
 
 $('harvestMetricsBtn').addEventListener('click', async () => {
   try {
-    await apiFetch('/api/n8n/harvest-metrics', { method: 'POST', body: '{}' });
-    showToast('📊 Metrics harvest triggered!');
-    setTimeout(loadAllData, 4000);
+    const res = await apiFetch('/api/n8n/harvest-metrics', { method: 'POST', body: '{}' });
+    startJobPolling(res.job_id, res.job);
+    showToast('📊 Syncing account metrics...');
   } catch (err) {
-    showToast(err.message, true);
+    showToast(err.message, true, err.details);
   }
 });
 
 $('runReflexionBtn').addEventListener('click', async () => {
   try {
-    await apiFetch('/api/n8n/run-reflexion', { method: 'POST', body: '{}' });
-    showToast('🧠 Weekly Reflexion triggered!');
-    setTimeout(loadAllData, 5000);
+    const res = await apiFetch('/api/n8n/run-reflexion', { method: 'POST', body: '{}' });
+    startJobPolling(res.job_id, res.job);
+    showToast('🧠 Running Reflexion analysis...');
   } catch (err) {
-    showToast(err.message, true);
+    showToast(err.message, true, err.details);
   }
 });
 
@@ -635,12 +1002,8 @@ $('savePlaybookBtn').addEventListener('click', async () => {
   if (!rules) return;
   const nextVer = Number(activePlaybook?.version || 0) + 1;
   await supabase.from('editorial_playbook').update({ is_active: false }).eq('is_active', true);
-  const { error } = await supabase.from('editorial_playbook').insert({
-    version: nextVer,
-    is_active: true,
-    rules_markdown: rules
-  });
-  if (error) return showToast(error.message, true);
+  const { error } = await supabase.from('editorial_playbook').insert({ version: nextVer, is_active: true, rules_markdown: rules });
+  if (error) return showToast(error.message, true, error.message);
   showToast(`✅ Saved Editorial Playbook v${nextVer}.`);
   await loadAllData();
 });
@@ -650,101 +1013,91 @@ $('inviteUserForm').addEventListener('submit', async (e) => {
   try {
     await apiFetch('/api/admin/users', {
       method: 'POST',
-      body: JSON.stringify({
-        email: $('inviteEmail').value.trim(),
-        password: $('invitePassword').value,
-        role: 'editor'
-      })
+      body: JSON.stringify({ email: $('inviteEmail').value.trim(), password: $('invitePassword').value, role: 'editor' })
     });
     $('inviteEmail').value = '';
     $('invitePassword').value = '';
     showToast('✅ Collaborator granted newsroom access.');
     await loadAllData();
   } catch (err) {
-    showToast(err.message, true);
+    showToast(err.message, true, err.details);
   }
 });
 
-// Edit Headline Modal
-$('cancelEditBtn').addEventListener('click', () => $('editModal').classList.add('hidden'));
-$('editHeadlineForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  $('saveEditBtn').disabled = true;
-  try {
-    await apiFetch('/api/n8n/edit-headline', {
-      method: 'POST',
-      body: JSON.stringify({
-        draft_id: $('editDraftId').value,
-        new_headline: $('editHeadlineInput').value.trim()
-      })
-    });
-    $('editModal').classList.add('hidden');
-    showToast('✏️ Card re-rendered with your new headline!');
-    await loadAllData();
-  } catch (err) {
-    showToast(err.message, true);
-  } finally {
-    $('saveEditBtn').disabled = false;
-  }
-});
-
-// Delegated Card & Queue Actions
+// Delegated Clicks
 document.addEventListener('click', async (e) => {
   const approveBtn = e.target.closest('.js-approve');
   if (approveBtn) {
-    const id = approveBtn.dataset.id;
-    const publishSoon = approveBtn.dataset.soon === 'true';
     const existingQueued = allDrafts.filter(d => d.queue_status === 'queued');
-    const slot = computeNextSlot(existingQueued, publishSoon);
+    const slot = computeNextSlot(existingQueued, approveBtn.dataset.soon === 'true');
     const { error } = await supabase.from('drafts').update({
       approval_status: 'approved',
       queue_status: 'queued',
       queued_at: new Date().toISOString(),
       scheduled_for: slot,
       publish_error: null
-    }).eq('id', id);
-    if (error) return showToast(error.message, true);
+    }).eq('id', approveBtn.dataset.id);
+    if (error) return showToast(error.message, true, error.message);
     showToast(`✅ Approved! Scheduled for ${fmtLisbon(slot)} (Lisbon).`);
     return loadAllData();
   }
 
-  const editBtn = e.target.closest('.js-edit');
-  if (editBtn) {
-    $('editDraftId').value = editBtn.dataset.id;
-    $('editHeadlineInput').value = editBtn.dataset.headline || '';
-    $('editModal').classList.remove('hidden');
-    return;
-  }
+  const editBayBtn = e.target.closest('.js-edit-bay');
+  if (editBayBtn) return openEditingBay(editBayBtn.dataset.id);
 
-  const rerollBtn = e.target.closest('.js-reroll');
-  if (rerollBtn) {
-    rerollBtn.disabled = true;
-    rerollBtn.textContent = '⏳ Rerolling...';
-    try {
-      await apiFetch('/api/n8n/reroll', {
-        method: 'POST',
-        body: JSON.stringify({ draft_id: rerollBtn.dataset.id })
-      });
-      showToast('🔄 Fresh joke & artwork generated!');
-      await loadAllData();
-    } catch (err) {
-      showToast(err.message, true);
-      rerollBtn.disabled = false;
-      rerollBtn.textContent = '🔄 Reroll';
-    }
-    return;
-  }
-
-  const rejectBtn = e.target.closest('.js-reject');
-  if (rejectBtn) {
+  const rejectHos = e.target.closest('.js-reject-hos');
+  if (rejectHos) {
     const { error } = await supabase.from('drafts').update({
       approval_status: 'rejected',
-      rejection_reason: rejectBtn.dataset.reason,
+      rejection_reason: 'Sem Piada',
       queue_status: 'cancelled'
-    }).eq('id', rejectBtn.dataset.id);
-    if (error) return showToast(error.message, true);
-    showToast(`🗑️ Rejected (${rejectBtn.dataset.reason}) — logged for Phase 4.`);
+    }).eq('id', rejectHos.dataset.id);
+    if (error) return showToast(error.message, true, error.message);
+    showToast('👎 Rejected & sent to Hall of Shame (execution flop, topic not penalized).');
     return loadAllData();
+  }
+
+  const badTopic = e.target.closest('.js-bad-topic');
+  if (badTopic) {
+    const { error } = await supabase.from('drafts').update({
+      approval_status: 'rejected',
+      rejection_reason: 'Tema Mau',
+      queue_status: 'cancelled'
+    }).eq('id', badTopic.dataset.id);
+    if (error) return showToast(error.message, true, error.message);
+    showToast('📰 Dismissed as Bad Topic (excluded from Hall of Shame).');
+    return loadAllData();
+  }
+
+  const delOpen = e.target.closest('.js-delete-open');
+  if (delOpen) {
+    $('deleteDraftId').value = delOpen.dataset.id;
+    $('deleteTargetHeadline').textContent = `"${delOpen.dataset.headline || 'this draft'}"`;
+    $('deleteModal').classList.remove('hidden');
+    document.body.classList.add('modal-locked');
+    return;
+  }
+
+  const previewBtn = e.target.closest('.js-preview-queue');
+  if (previewBtn) {
+    selectedPreviewId = previewBtn.dataset.id;
+    renderQueueAndPreview();
+    return;
+  }
+
+  const retryBtn = e.target.closest('.js-retry-platform');
+  if (retryBtn) {
+    try {
+      const res = await apiFetch('/api/n8n/retry-platform', {
+        method: 'POST',
+        body: JSON.stringify({ draft_id: retryBtn.dataset.id, platform: retryBtn.dataset.platform })
+      });
+      startJobPolling(res.job_id, res.job);
+      showToast(`↻ Retrying ${retryBtn.dataset.platform.toUpperCase()}...`);
+    } catch (err) {
+      showToast(err.message, true, err.details);
+    }
+    return;
   }
 
   const reschedBtn = e.target.closest('.js-reschedule');
@@ -755,8 +1108,8 @@ document.addEventListener('click', async (e) => {
       scheduled_for: new Date(input.value).toISOString(),
       queue_status: 'queued'
     }).eq('id', reschedBtn.dataset.id);
-    if (error) return showToast(error.message, true);
-    showToast('🗓️ Schedule updated.');
+    if (error) return showToast(error.message, true, error.message);
+    showToast('🗓️ Schedule time saved.');
     return loadAllData();
   }
 
@@ -765,24 +1118,49 @@ document.addEventListener('click', async (e) => {
     const { error } = await supabase.from('drafts')
       .update({ is_manual_priority: prioBtn.dataset.prio === 'true' })
       .eq('id', prioBtn.dataset.id);
-    if (error) return showToast(error.message, true);
+    if (error) return showToast(error.message, true, error.message);
     return loadAllData();
   }
 
   const unqueueBtn = e.target.closest('.js-unqueue');
   if (unqueueBtn) {
     const { error } = await supabase.from('drafts')
-      .update({ queue_status: 'cancelled', approval_status: 'pending' })
+      .update({ queue_status: 'cancelled', approval_status: 'pending', editing_paused_at: null })
       .eq('id', unqueueBtn.dataset.id);
-    if (error) return showToast(error.message, true);
-    showToast('Returned draft to Pending.');
+    if (error) return showToast(error.message, true, error.message);
+    showToast('Removed from Queue and returned to Drafts.');
+    return loadAllData();
+  }
+
+  const toggleNotif = e.target.closest('.js-toggle-notif');
+  if (toggleNotif) {
+    const pre = $(`notif-det-${toggleNotif.dataset.id}`);
+    if (!pre) return;
+    const isHidden = pre.classList.toggle('hidden');
+    toggleNotif.textContent = isHidden ? '▾ Details' : '▴ Hide';
+    return;
+  }
+
+  const rmHof = e.target.closest('.js-remove-hof');
+  if (rmHof) {
+    const { error } = await supabase.from('drafts').update({ exclude_from_hof: true }).eq('id', rmHof.dataset.id);
+    if (error) return showToast(error.message, true, error.message);
+    showToast('Removed from Hall of Fame.');
+    return loadAllData();
+  }
+
+  const rmHos = e.target.closest('.js-remove-hos');
+  if (rmHos) {
+    const { error } = await supabase.from('drafts').update({ exclude_from_hos: true }).eq('id', rmHos.dataset.id);
+    if (error) return showToast(error.message, true, error.message);
+    showToast('Removed from Hall of Shame.');
     return loadAllData();
   }
 
   const acceptProp = e.target.closest('.js-accept-prop');
   if (acceptProp) {
     const { error } = await supabase.rpc('accept_playbook_proposal', { p_proposal_id: acceptProp.dataset.id });
-    if (error) return showToast(error.message, true);
+    if (error) return showToast(error.message, true, error.message);
     showToast('🧠 New Playbook version activated!');
     return loadAllData();
   }
@@ -792,7 +1170,7 @@ document.addEventListener('click', async (e) => {
     const { error } = await supabase.from('playbook_proposals')
       .update({ status: 'discarded', decided_at: new Date().toISOString() })
       .eq('id', discardProp.dataset.id);
-    if (error) return showToast(error.message, true);
+    if (error) return showToast(error.message, true, error.message);
     showToast('Proposal discarded.');
     return loadAllData();
   }
@@ -805,7 +1183,7 @@ document.addEventListener('click', async (e) => {
       showToast('Access revoked.');
       await loadAllData();
     } catch (err) {
-      showToast(err.message, true);
+      showToast(err.message, true, err.details);
     }
   }
 });
@@ -820,7 +1198,6 @@ async function bootSession(session) {
     return;
   }
   currentSession = session;
-  // Confirm allowlist via server before showing shell
   try {
     await apiFetch('/api/telemetry');
   } catch (err) {
