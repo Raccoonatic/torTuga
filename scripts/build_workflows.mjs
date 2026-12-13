@@ -133,7 +133,7 @@ function parseJson(raw) {
 }
 
 async function orChat(http, { model, system, user, temperature = 0.7, maxTokens = 3000, effort = 'low' }) {
-  const isClaude5 = /^anthropic\/claude-[a-z-]+-5/i.test(String(model || ''));
+  const isClaude5 = String(model || '').toLowerCase().startsWith('anthropic/claude-') && /claude-[a-z-]+-5/i.test(String(model || ''));
   const reqBody = {
     model,
     max_tokens: Math.max(Number(maxTokens || 3000), 1500),
