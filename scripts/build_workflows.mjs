@@ -174,6 +174,18 @@ async function orEmbed(http, text) {
   } catch (_e) { return null; }
 }
 
+function pickVisualGuide(oldPrompt = '') {
+  let usePhoto = Math.random() < 0.65;
+  if (oldPrompt) {
+    const wasIllus = /illustrat|cartoon|comic|drawing|caricature|paint|vector/i.test(String(oldPrompt));
+    usePhoto = wasIllus;
+  }
+  if (usePhoto) {
+    return 'STYLE: Candid deadpan press photojournalism (realistic 35mm documentary photograph, natural lighting, authentic textures, serious Reuters/AP news photo capturing an absurd situation, NOT an illustration or cartoon; use realistic unnamed stand-ins rather than real named faces). Vertical 4:5 portrait, subject in upper two-thirds, darker uncluttered negative space across the bottom third, strictly zero text, letters, logos, or watermarks.';
+  }
+  return 'STYLE: Bold editorial satirical illustration (high-craft magazine art direction, expressive visual gag, NOT generic clip-art). Vertical 4:5 portrait, subject in upper two-thirds, darker uncluttered negative space across the bottom third, strictly zero text, letters, logos, or watermarks.';
+}
+
 function cleanTags(tags) {
   return (Array.isArray(tags) ? tags : [])
     .map(t => String(t || '').trim().toLowerCase().replace(/^#+/, '').replace(/[^a-z0-9à-ÿ_]/gi, ''))
@@ -437,7 +449,7 @@ try {
     const draft = parseJson(await orChat(this.helpers, {
       model: M_COMEDY, temperature: 0.85, maxTokens: 2000,
       system: 'És a sala de guionistas de "A TorTuga Demente".\\nPLAYBOOK:\\n' + rules + '\\nHALL OF FAME: ' + JSON.stringify(fs.hall_of_fame) + '\\nHALL OF SHAME (erros de execução/comédia, NÃO do tema): ' + JSON.stringify(fs.hall_of_shame) + '\\nNUNCA menciones "El Chigüire Bipolar" nem "Baseado em factos reais". Variante: ' + target_variant + '. Devolve APENAS JSON válido.',
-      user: 'Categoria: ' + cat + '\\nFact Sheet: ' + JSON.stringify(facts) + '\\nEscreve JSON:\\n{"headline":"manchete satírica máx 105 chars","full_article_body":"artigo cómico completo 2-3 parágrafos (~150 palavras) SEM hashtags","social_caption":"versão curta e punchy máx 240 chars SEM link/hashtags/ed.","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"English 4:5 portrait editorial satirical illustration prompt, bottom negative space, zero text"}'
+      user: 'Categoria: ' + cat + '\\nFact Sheet: ' + JSON.stringify(facts) + '\\nVisual Direction: ' + pickVisualGuide() + '\\nEscreve JSON:\\n{"headline":"manchete satírica máx 105 chars","full_article_body":"artigo cómico completo 2-3 parágrafos (~150 palavras) SEM hashtags","social_caption":"versão curta e punchy máx 240 chars SEM link/hashtags/ed.","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"English 4:5 portrait prompt strictly following Visual Direction above, bottom negative space, zero text"}'
     }));
 
     const [savedArt] = await sbRest(this.helpers, 'articles', {
@@ -536,7 +548,7 @@ try {
   const pitch = parseJson(await orChat(this.helpers, {
     model: M_COMEDY, temperature: 0.88, maxTokens: 2000,
     system: 'És a sala de guionistas de "A TorTuga Demente". PLAYBOOK: ' + rules + '\\nHALL OF FAME: ' + JSON.stringify(fs.hall_of_fame) + '\\nNUNCA menciones "El Chigüire Bipolar" nem "Baseado em factos reais". Devolve APENAS JSON válido.',
-    user: 'Input: ' + scraped + '\\nCategoria: ' + (forcedCat || ('escolhe entre: ' + CATS.join(', '))) + '\\nJSON: {"category":"...","language_variant":"pt-PT|pt-BR|neutral-PT","headline":"máx 105 chars","full_article_body":"2-3 parágrafos completos (~150 palavras) SEM hashtags","social_caption":"versão curta punchy máx 240 chars SEM link/hashtags/ed.","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"English 4:5 portrait editorial illustration prompt, bottom negative space, zero text"}'
+    user: 'Input: ' + scraped + '\\nCategoria: ' + (forcedCat || ('escolhe entre: ' + CATS.join(', '))) + '\\nVisual Direction: ' + pickVisualGuide() + '\\nJSON: {"category":"...","language_variant":"pt-PT|pt-BR|neutral-PT","headline":"máx 105 chars","full_article_body":"2-3 parágrafos completos (~150 palavras) SEM hashtags","social_caption":"versão curta punchy máx 240 chars SEM link/hashtags/ed.","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"English 4:5 portrait prompt strictly following Visual Direction above, bottom negative space, zero text"}'
   }));
 
   const finalCat = forcedCat || (CATS.includes(pitch.category) ? pitch.category : 'Gente');
@@ -660,7 +672,7 @@ try {
     const pitch = parseJson(await orChat(this.helpers, {
       model: M_COMEDY, temperature: 0.92, maxTokens: 2000,
       system: 'És a sala de guionistas de "A TorTuga Demente". PLAYBOOK: ' + (pbs?.[0]?.rules_markdown || '') + '. Cria um ângulo COMPLETAMENTE DIFERENTE. Devolve APENAS JSON válido.',
-      user: 'Notícia: ' + (d.article?.original_title || '') + ' — ' + String(d.article?.scraped_markdown || '').slice(0, 1500) + '\\nFact Sheet: ' + JSON.stringify(d.fact_sheet || {}) + '\\nManchete anterior (NÃO repitas): "' + headline + '"\\nCategoria: ' + d.category + '\\nJSON: {"headline":"máx 105 chars","full_article_body":"2-3 parágrafos SEM hashtags","social_caption":"versão curta máx 240 chars SEM link/hashtags/ed.","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"fresh English 4:5 portrait editorial satirical illustration prompt, bottom negative space, zero text"}'
+      user: 'Notícia: ' + (d.article?.original_title || '') + ' — ' + String(d.article?.scraped_markdown || '').slice(0, 1500) + '\\nFact Sheet: ' + JSON.stringify(d.fact_sheet || {}) + '\\nManchete anterior (NÃO repitas): "' + headline + '"\\nCategoria: ' + d.category + '\\nVisual Direction: ' + pickVisualGuide(imgPrompt) + '\\nJSON: {"headline":"máx 105 chars","full_article_body":"2-3 parágrafos SEM hashtags","social_caption":"versão curta máx 240 chars SEM link/hashtags/ed.","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"fresh English 4:5 portrait prompt strictly following Visual Direction above, bottom negative space, zero text"}'
     }));
     headline = String(pitch.headline || headline).slice(0, 110);
     patch.ai_headline = headline;
@@ -677,8 +689,8 @@ try {
     await setJob(this.helpers, jobId, 1, 'Crafting fresh visual concept for existing text...');
     const vp = parseJson(await orChat(this.helpers, {
       model: M_UTIL, maxTokens: 1500, effort: 'low',
-      system: 'Create a brand-new editorial satirical illustration prompt in English. Return JSON only.',
-      user: 'Headline: ' + headline + '\\nOld prompt (do something visually different): ' + imgPrompt + '\\nJSON: {"image_prompt":"English 4:5 portrait satirical editorial illustration, clean bottom negative space, zero text"}'
+      system: 'Create a brand-new satirical visual prompt in English matching the requested style. Return JSON only.',
+      user: 'Headline: ' + headline + '\\nOld prompt (do something visually different): ' + imgPrompt + '\\nVisual Direction: ' + pickVisualGuide(imgPrompt) + '\\nJSON: {"image_prompt":"English 4:5 portrait prompt strictly following Visual Direction above, clean bottom negative space, zero text"}'
     }));
     imgPrompt = vp.image_prompt || imgPrompt;
     patch.image_prompt = imgPrompt;
