@@ -6,7 +6,7 @@
 --   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       --
 --                                                   ███████░░░░███████       --
 --   Created: 2026/12/13 12:01:23 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      --
---   Updated: 2026/12/13 12:02:29 by Mapache            ▒ ░██  ██░ ▒          --
+--   Updated: 2026/12/13 14:44:46 by Mapache            ▒ ░██  ██░ ▒          --
 --                                                         ██████             --
 --                                                                            --
 -- ************************************************************************** --
@@ -164,9 +164,28 @@ BEGIN
     RETURN jsonb_build_object('claimed', FALSE, 'reason', 'Pipeline is paused via Kill-Switch');
   END IF;
 
+  -- Never re-queue a stale publishing lock (prevents duplicate posting).
+  -- Finalize as 'published' if any platform already succeeded, else cancel for manual review.
   UPDATE drafts
-  SET queue_status = 'queued',
-      publish_error = COALESCE(publish_error, 'Recovered stale publishing lock')
+  SET queue_status = CASE
+        WHEN ig_media_id IS NOT NULL OR fb_post_id IS NOT NULL OR threads_post_id IS NOT NULL
+          OR linkedin_post_id IS NOT NULL OR tiktok_publish_id IS NOT NULL
+        THEN 'published'
+        ELSE 'cancelled'
+      END,
+      approval_status = CASE
+        WHEN ig_media_id IS NOT NULL OR fb_post_id IS NOT NULL OR threads_post_id IS NOT NULL
+          OR linkedin_post_id IS NOT NULL OR tiktok_publish_id IS NOT NULL
+        THEN 'published'
+        ELSE approval_status
+      END,
+      published_at = CASE
+        WHEN ig_media_id IS NOT NULL OR fb_post_id IS NOT NULL OR threads_post_id IS NOT NULL
+          OR linkedin_post_id IS NOT NULL OR tiktok_publish_id IS NOT NULL
+        THEN COALESCE(published_at, NOW())
+        ELSE published_at
+      END,
+      publish_error = COALESCE(publish_error, 'Publishing lock timed out (>10m) — check platforms before retrying')
   WHERE queue_status = 'publishing'
     AND updated_at_lock < NOW() - INTERVAL '10 minutes';
 
@@ -229,7 +248,10 @@ BEGIN
 END;
 $$;
 
--- 7. Upgrade `mark_post_published_v2` to Persist Structured Per-Platform Errors for Retry
+-- 7. Upgrade `mark_post_published_v2` (drop any older 16-arg overload first to prevent PostgREST conflicts)
+DROP FUNCTION IF EXISTS mark_post_published_v2(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS mark_post_published_v2(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, JSONB);
+
 CREATE OR REPLACE FUNCTION mark_post_published_v2(
   p_draft_id UUID,
   p_card_image_url TEXT DEFAULT NULL,

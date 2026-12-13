@@ -836,20 +836,29 @@ const results = {
 const platErrors = {};
 let successCount = 0;
 
+// Skip any platform already checkpointed on this draft to guarantee zero duplicates
 const enabledTargets = [];
-if (isLive && claim.ig_user_id && (claim.meta_system_user_token || claim.ig_access_token)) enabledTargets.push('ig_feed');
-if (isLive && claim.ig_story_enabled && claim.ig_user_id && (claim.meta_system_user_token || claim.ig_access_token)) enabledTargets.push('ig_story');
-if (isLive && claim.fb_page_id && claim.fb_page_access_token && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('fb_feed');
-if (isLive && claim.fb_story_enabled && claim.fb_page_id && claim.fb_page_access_token && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('fb_story');
-if (isLive && claim.threads_user_id && claim.threads_access_token && String($env.THREADS_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('threads');
-if (isLive && claim.linkedin_enabled && claim.linkedin_person_urn && claim.linkedin_access_token) enabledTargets.push('linkedin');
-if (isLive && claim.tiktok_enabled && claim.tiktok_access_token) enabledTargets.push('tiktok');
+if (isLive && !d.ig_media_id && claim.ig_user_id && (claim.meta_system_user_token || claim.ig_access_token)) enabledTargets.push('ig_feed');
+if (isLive && !d.ig_story_id && claim.ig_story_enabled && claim.ig_user_id && (claim.meta_system_user_token || claim.ig_access_token)) enabledTargets.push('ig_story');
+if (isLive && !d.fb_post_id && claim.fb_page_id && claim.fb_page_access_token && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('fb_feed');
+if (isLive && !d.fb_story_id && claim.fb_story_enabled && claim.fb_page_id && claim.fb_page_access_token && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('fb_story');
+if (isLive && !d.threads_post_id && claim.threads_user_id && claim.threads_access_token && String($env.THREADS_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('threads');
+if (isLive && !d.linkedin_post_id && claim.linkedin_enabled && claim.linkedin_person_urn && claim.linkedin_access_token) enabledTargets.push('linkedin');
+if (isLive && !d.tiktok_publish_id && claim.tiktok_enabled && claim.tiktok_access_token) enabledTargets.push('tiktok');
 
 for (const plat of enabledTargets) {
   try {
     const r = await publishSinglePlatform(this.helpers, { platform: plat, state: claim, d, edNum, edPad, finalCardUrl, siteUrl });
     Object.assign(results, r);
     if (!['ig_story', 'fb_story'].includes(plat)) successCount++;
+    // Persist each platform ID immediately so a later timeout/error can never cause a duplicate
+    try {
+      await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(d.id), {
+        method: 'PATCH',
+        body: { ...r, card_image_url: finalCardUrl },
+        prefer: 'return=minimal'
+      });
+    } catch (_cpErr) {}
   } catch (err) {
     platErrors[plat] = errMsg(err);
   }
@@ -858,19 +867,37 @@ for (const plat of enabledTargets) {
 const errSummary = Object.entries(platErrors).map(([k, v]) => k + ': ' + v).join('\\n');
 
 if (!isLive || successCount > 0) {
-  await sbRest(this.helpers, 'rpc/mark_post_published_v2', {
-    method: 'POST', prefer: null,
-    body: {
-      p_draft_id: d.id, p_card_image_url: finalCardUrl,
-      p_ig_container_id: results.ig_container_id, p_ig_media_id: results.ig_media_id, p_ig_permalink: results.ig_permalink, p_ig_story_id: results.ig_story_id,
-      p_fb_post_id: results.fb_post_id, p_fb_permalink: results.fb_permalink, p_fb_story_id: results.fb_story_id,
-      p_threads_post_id: results.threads_post_id, p_threads_permalink: results.threads_permalink,
-      p_linkedin_post_id: results.linkedin_post_id, p_linkedin_permalink: results.linkedin_permalink,
-      p_tiktok_publish_id: results.tiktok_publish_id, p_tiktok_status: results.tiktok_status,
-      p_publish_error: Object.keys(platErrors).length ? Object.entries(platErrors).map(([k, v]) => k + ': ' + v).join(' | ') : null,
-      p_platform_errors: platErrors
-    }
-  });
+  const errPipe = Object.keys(platErrors).length ? Object.entries(platErrors).map(([k, v]) => k + ': ' + v).join(' | ') : null;
+  try {
+    await sbRest(this.helpers, 'rpc/mark_post_published_v2', {
+      method: 'POST', prefer: null,
+      body: {
+        p_draft_id: d.id, p_card_image_url: finalCardUrl,
+        p_ig_container_id: results.ig_container_id, p_ig_media_id: results.ig_media_id, p_ig_permalink: results.ig_permalink, p_ig_story_id: results.ig_story_id,
+        p_fb_post_id: results.fb_post_id, p_fb_permalink: results.fb_permalink, p_fb_story_id: results.fb_story_id,
+        p_threads_post_id: results.threads_post_id, p_threads_permalink: results.threads_permalink,
+        p_linkedin_post_id: results.linkedin_post_id, p_linkedin_permalink: results.linkedin_permalink,
+        p_tiktok_publish_id: results.tiktok_publish_id, p_tiktok_status: results.tiktok_status,
+        p_publish_error: errPipe,
+        p_platform_errors: platErrors
+      }
+    });
+  } catch (rpcErr) {
+    // Direct PATCH fallback so a finalized post can NEVER stay stuck in 'publishing'
+    await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(d.id), {
+      method: 'PATCH',
+      body: {
+        queue_status: 'published',
+        approval_status: 'published',
+        published_at: new Date().toISOString(),
+        card_image_url: finalCardUrl,
+        ...results,
+        publish_error: errPipe || ('RPC fallback: ' + errMsg(rpcErr)),
+        platform_errors: platErrors
+      },
+      prefer: 'return=minimal'
+    });
+  }
   await logNotif(this.helpers, {
     level: Object.keys(platErrors).length ? 'warning' : 'success',
     source: 'omni_publisher',
