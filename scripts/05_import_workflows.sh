@@ -60,7 +60,7 @@ for wf in workflows/*.json; do
     echo -e "  Importing ${CYAN}${fname}${RSET}..."
     docker_cmd cp "$wf" "tortuga-n8n:/tmp/${fname}"
     docker_cmd exec -u node tortuga-n8n n8n import:workflow --input="/tmp/${fname}" >/dev/null
-    docker_cmd exec -u node tortuga-n8n rm -f "/tmp/${fname}"
+    docker_cmd exec -u 0 tortuga-n8n rm -f "/tmp/${fname}" >/dev/null 2>&1 || true
     echo "$new_hash" > ".state/workflows/${fname}.sha256"
     CHANGED=true
     echo -e "  ${LIME}✓ Imported ${fname}${RSET}"
