@@ -621,6 +621,28 @@ try {
   }
   if (Array.isArray(b.new_hashtags)) patch.hashtags = cleanTags(b.new_hashtags);
 
+  if (d.article_id && (b.new_source_name !== undefined || b.new_source_url !== undefined)) {
+    const newUrl = String(b.new_source_url || '').trim();
+    const newName = String(b.new_source_name || '').trim();
+    const hasHttp = newUrl.startsWith('http://') || newUrl.startsWith('https://');
+    const artPatch = {};
+
+    if (b.new_source_url !== undefined) {
+      artPatch.source_url = hasHttp ? newUrl : ('manual://' + d.id);
+    }
+    if (newName) {
+      artPatch.source_outlet = newName;
+    } else if (hasHttp) {
+      try { artPatch.source_outlet = new URL(newUrl).hostname.replace(/^www\\./i, ''); } catch (_e) {}
+    } else if (b.new_source_url !== undefined) {
+      artPatch.source_outlet = 'Manual Prompt';
+    }
+
+    if (Object.keys(artPatch).length) {
+      await sbRest(this.helpers, 'articles?id=eq.' + encodeURIComponent(d.article_id), { method: 'PATCH', body: artPatch });
+    }
+  }
+
   stageIdx = 1;
   await setJob(this.helpers, jobId, 1, 'Re-rendering 4:5 card over saved artwork...');
   let rendered;

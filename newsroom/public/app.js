@@ -6,7 +6,7 @@
 /*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
 /*                                                   ███████░░░░███████       */
 /*   Created: 2026/12/12 18:18:12 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
-/*   Updated: 2026/12/13 12:57:14 by Mapache            ▒ ░██  ██░ ▒          */
+/*   Updated: 2026/12/13 15:25:49 by Mapache            ▒ ░██  ██░ ▒          */
 /*                                                         ██████             */
 /*                                                                            */
 /* ************************************************************************** */
@@ -763,6 +763,11 @@ async function openEditingBay(draftId) {
   $('editArticleInput').value = (d.full_article_body || d.lead_paragraph || '').slice(0, 2000);
   $('editTagsInput').value = (Array.isArray(d.hashtags) ? d.hashtags : []).join(', ');
 
+  const rawUrl = String(d.article?.source_url || '').trim();
+  const rawOutlet = String(d.article?.source_outlet || '').trim();
+  $('editSourceUrlInput').value = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+  $('editSourceNameInput').value = rawOutlet && rawOutlet !== 'Manual Prompt' ? rawOutlet : '';
+
   updateCharCounter('editHeadlineInput', 'cntHeadline', 110);
   updateCharCounter('editCaptionInput', 'cntCaption', 340);
   updateCharCounter('editArticleInput', 'cntArticle', 2000);
@@ -811,7 +816,9 @@ $('editBayForm').addEventListener('submit', async (e) => {
         new_headline: $('editHeadlineInput').value.trim(),
         new_social_caption: $('editCaptionInput').value.trim(),
         new_article_body: $('editArticleInput').value.trim(),
-        new_hashtags: tags
+        new_hashtags: tags,
+        new_source_name: $('editSourceNameInput').value.trim(),
+        new_source_url: $('editSourceUrlInput').value.trim()
       })
     });
     await closeEditingBay(true);

@@ -290,6 +290,17 @@
         <input id="editTagsInput" type="text" placeholder="e.g., lisboa, transportes" maxlength="60" />
       </div>
 
+      <div class="two-col">
+        <div class="field">
+          <label for="editSourceNameInput">Source Name (Website Button)</label>
+          <input id="editSourceNameInput" type="text" placeholder="e.g., Observador, RTP, TorTuga Demente" maxlength="80" />
+        </div>
+        <div class="field">
+          <label for="editSourceUrlInput">Source URL (Leave Blank for Original Satire)</label>
+          <input id="editSourceUrlInput" type="url" placeholder="https://..." />
+        </div>
+      </div>
+
       <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
         <button type="button" id="cancelEditBtn" class="btn btn-sm">Cancel</button>
         <button type="submit" id="saveEditBtn" class="btn btn-mint btn-sm">Save & Re-Render Card →</button>
