@@ -1123,6 +1123,11 @@
         return { name: 'TorTuga Demente', href: '#inicio', internal: true };
       }
 
+      const badValues = new Set(['', 'desconhecido', 'unknown', 'manual prompt', 'original news']);
+      if (!badValues.has(rawOutlet.toLowerCase()) && !rawOutlet.includes('.')) {
+        return { name: rawOutlet, href: rawUrl, internal: false };
+      }
+
       let host = '';
       try {
         host = new URL(rawUrl).hostname.replace(/^www\./i, '').toLowerCase();
@@ -1157,13 +1162,7 @@
       const edition = '#' + String(p.edition_number || 1).padStart(4, '0');
       const headline = p.headline || p.ai_headline || '';
       const bodyText = (p.full_article_body || p.lead_paragraph || '').trim();
-      const rawTags = Array.isArray(p.hashtags) ? p.hashtags.filter(Boolean) : [];
-      const allTags = rawTags.length
-        ? [...new Set([...rawTags.map(t => (t.startsWith('#') ? t : '#' + t)), '#tortugademente', '#news', '#noticias'])]
-        : [];
-      const tagsHtml = allTags.length
-        ? `<div class="post-hashtags">${esc(allTags.join(' '))}</div>`
-        : '';
+      const tagsHtml = '';
       const src = resolveSourceLink(p);
 
       const actionBtn = src.internal

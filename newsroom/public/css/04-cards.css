@@ -1,0 +1,83 @@
+/* ************************************************************************** */
+/*                                                                            */
+/*                                                   ▒▓              ▓▒       */
+/*   04-cards.css                                   ▒▒ ▓▓▓        ▓▓▓ ▒▒      */
+/*                                                  ▒▒▒░░▒▒░▓░░▓░▒▒░░▒▒▒      */
+/*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
+/*                                                   ███████░░░░███████       */
+/*   Created: 2026/12/13 12:17:05 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
+/*   Updated: 2026/12/13 12:17:27 by Mapache            ▒ ░██  ██░ ▒          */
+/*                                                         ██████             */
+/*                                                                            */
+/* ************************************************************************** */
+
+.cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(335px, 1fr));
+  gap: 20px;
+}
+
+.draft-card {
+  background: var(--surface);
+  border: 3px solid var(--ink);
+  box-shadow: 6px 6px 0 var(--cat-color, var(--mint));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.draft-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  background: #000;
+  border-bottom: 3px solid var(--ink);
+  overflow: hidden;
+}
+.draft-media img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.img-broken-badge {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px;
+  text-align: center;
+  background: #14080c;
+  color: var(--danger);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.78rem;
+}
+
+.draft-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.draft-headline { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 1.18rem; line-height: 1.1; }
+.draft-copy { font-size: 0.85rem; color: #D4D4D8; white-space: pre-line; }
+
+.social-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--mint);
+  padding: 9px 10px;
+  font-size: 0.84rem;
+  color: #E4E4E7;
+  white-space: pre-line;
+}
+.social-meta-line { margin-top: 6px; font-family: 'IBM Plex Mono', monospace; font-size: 0.72rem; color: var(--mint); word-break: break-word; }
+.social-ed-line { margin-top: 3px; font-family: 'IBM Plex Mono', monospace; font-size: 0.72rem; color: var(--cyan); }
+
+.action-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border); }
+.danger-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; }

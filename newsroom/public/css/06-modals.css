@@ -1,0 +1,95 @@
+/* ************************************************************************** */
+/*                                                                            */
+/*                                                   ▒▓              ▓▒       */
+/*   06-modals.css                                  ▒▒ ▓▓▓        ▓▓▓ ▒▒      */
+/*                                                  ▒▒▒░░▒▒░▓░░▓░▒▒░░▒▒▒      */
+/*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
+/*                                                   ███████░░░░███████       */
+/*   Created: 2026/12/13 12:18:07 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
+/*   Updated: 2026/12/13 12:18:21 by Mapache            ▒ ░██  ██░ ▒          */
+/*                                                         ██████             */
+/*                                                                            */
+/* ************************************************************************** */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(9, 9, 11, 0.68);
+  backdrop-filter: blur(12px) saturate(115%);
+  -webkit-backdrop-filter: blur(12px) saturate(115%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 90;
+  overflow-y: auto;
+}
+
+.modal-box {
+  width: 100%;
+  max-width: 680px;
+  background: var(--surface);
+  border: 3px solid var(--ink);
+  box-shadow: 8px 8px 0 var(--mint);
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 92vh;
+  overflow-y: auto;
+}
+
+.reroll-bar { background: var(--bg); border: 2px solid var(--border); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+
+/* Red Permanent Delete Modal */
+.delete-modal-box { width: 100%; max-width: 470px; background: #17090e; border: 3px solid var(--danger); box-shadow: 8px 8px 0 var(--danger); overflow: hidden; }
+.delete-strip {
+  height: 10px;
+  width: 100%;
+  background-color: var(--danger);
+  background-image: radial-gradient(#09090B 1.7px, transparent 1.7px);
+  background-size: 6px 6px;
+  border-bottom: 2px solid #09090B;
+}
+.delete-body { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+
+/* Expandable Toast Popup */
+.toast {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  z-index: 110;
+  background: var(--surface);
+  border: 3px solid var(--ink);
+  box-shadow: 5px 5px 0 var(--mint);
+  padding: 12px 14px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.78rem;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.toast.err { box-shadow: 5px 5px 0 var(--danger); border-color: var(--danger); }
+.toast-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.toast-toggle {
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  padding: 2px 7px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.72rem;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.toast-detail {
+  background: var(--bg);
+  border: 1px solid var(--danger);
+  padding: 8px;
+  color: #FCA5A5;
+  font-size: 0.7rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 200px;
+  overflow: auto;
+}

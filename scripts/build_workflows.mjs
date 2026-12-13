@@ -1,669 +1,475 @@
 #!/usr/bin/env node
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKFLOWS_DIR = path.resolve(__dirname, '..', 'workflows');
-
 fs.mkdirSync(WORKFLOWS_DIR, { recursive: true });
 
-// Remove legacy Phase 1–3 workflow files so zero clutter remains in workflows/
-const LEGACY_FILES = [
+for (const oldFile of [
   '01_phase1_sandbox.json',
   '02_phase2_visual_factory.json',
   '03_telegram_approval_loop.json',
   '04_publishing_queue_dispatcher.json',
   '05_instagram_token_refresh.json'
-];
-for (const oldFile of LEGACY_FILES) {
+]) {
   const full = path.join(WORKFLOWS_DIR, oldFile);
-  if (fs.existsSync(full)) {
-    fs.unlinkSync(full);
-    console.log(`Removed legacy workflow: workflows/${oldFile}`);
-  }
+  if (fs.existsSync(full)) fs.unlinkSync(full);
 }
 
-// ============================================================================
-// SHARED JS HELPERS EMBEDDED INTO WORKFLOW CODE NODES
-// ============================================================================
-const SHARED_LIB = `
+// Shared helper code embedded in every n8n Code node (all binary I/O runs in tortuga-newsroom)
+const SHARED = `
 const SB_URL = String($env.SUPABASE_URL || '').replace(/\\/+$/, '');
 const SB_KEY = String($env.SUPABASE_SERVICE_ROLE_KEY || '');
 const OR_KEY = String($env.OPENROUTER_API_KEY || '');
-const SATORI_URL = String($env.SATORI_INTERNAL_URL || 'http://satori:3000').replace(/\\/+$/, '');
-const PUBLIC_SITE_URL = String($env.PUBLIC_SITE_URL || 'https://tortugademente.pages.dev').replace(/\\/+$/, '');
-const WEBHOOK_SECRET = String($env.NEWSROOM_WEBHOOK_SECRET || '');
+const NR_URL = String($env.NEWSROOM_INTERNAL_URL || 'http://newsroom:8080').replace(/\\/+$/, '');
+const SITE_URL = String($env.PUBLIC_SITE_URL || 'https://tortugademente.pages.dev').replace(/\\/+$/, '');
+const WH_SECRET = String($env.NEWSROOM_WEBHOOK_SECRET || '');
+const M_UTIL = String($env.OPENROUTER_UTILITY_MODEL || 'anthropic/claude-haiku-5.5');
+const M_COMEDY = String($env.OPENROUTER_COMEDY_MODEL || 'anthropic/claude-sonnet-5.5');
+const M_EMBED = String($env.OPENROUTER_EMBEDDING_MODEL || 'openai/text-embedding-3-small');
+const CATS = ['Nacionais', 'Política', 'Internacionais', 'Gente', 'Desporto', 'Espetáculo'];
 
-const MODEL_UTILITY = String($env.OPENROUTER_UTILITY_MODEL || 'anthropic/claude-haiku-5.5');
-const MODEL_COMEDY  = String($env.OPENROUTER_COMEDY_MODEL  || 'anthropic/claude-sonnet-5.5');
-const MODEL_IMAGE   = String($env.OPENROUTER_IMAGE_MODEL   || 'black-forest-labs/flux.2-pro');
-const MODEL_IMAGE_FB = String($env.OPENROUTER_IMAGE_FALLBACK || 'google/gemini-2.5-flash-image-preview');
-const MODEL_EMBED   = String($env.OPENROUTER_EMBEDDING_MODEL || 'openai/text-embedding-3-small');
-
-const CATEGORIES = ['Nacionais', 'Política', 'Internacionais', 'Gente', 'Desporto', 'Espetáculo'];
-
-function assertWebhookAuth(headers) {
-  if (!WEBHOOK_SECRET) return;
+function assertAuth(headers) {
+  if (!WH_SECRET) return;
   const h = {};
   for (const [k, v] of Object.entries(headers || {})) h[k.toLowerCase()] = v;
-  if (h['x-tortuga-secret'] !== WEBHOOK_SECRET) {
-    throw new Error('Unauthorized webhook secret');
-  }
+  if (h['x-tortuga-secret'] !== WH_SECRET) throw new Error('Unauthorized webhook secret');
 }
 
-async function sbRest(http, endpoint, { method = 'GET', body, prefer = 'return=representation' } = {}) {
+function errMsg(err) {
+  const b = err?.response?.data || err?.cause?.response?.data || err?.context?.data;
+  if (b) {
+    if (typeof b === 'string') return b.slice(0, 1400);
+    if (b?.error?.message) {
+      const sub = b.error.error_subcode ? ' (subcode ' + b.error.error_subcode + ')' : '';
+      const code = b.error.code ? '[code ' + b.error.code + sub + '] ' : '';
+      return code + b.error.message + (b.error.error_user_msg ? ' — ' + b.error.error_user_msg : '');
+    }
+    return JSON.stringify(b).slice(0, 1400);
+  }
+  return err?.description || err?.message || String(err);
+}
+
+async function sbRest(http, ep, { method = 'GET', body, prefer = 'return=representation' } = {}) {
   const opts = {
     method,
-    url: SB_URL + '/rest/v1/' + endpoint.replace(/^\\/+/, ''),
-    headers: {
-      apikey: SB_KEY,
-      Authorization: 'Bearer ' + SB_KEY,
-      'Content-Type': 'application/json',
-      ...(prefer ? { Prefer: prefer } : {})
-    },
+    url: SB_URL + '/rest/v1/' + ep.replace(/^\\/+/, ''),
+    headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, 'Content-Type': 'application/json', ...(prefer ? { Prefer: prefer } : {}) },
     json: true
   };
   if (body !== undefined) opts.body = body;
   return await http.httpRequest(opts);
 }
 
-async function sbUploadStorage(http, objectPath, buffer, contentType = 'image/jpeg') {
-  const cleanPath = objectPath.replace(/^\\/+/, '');
-  await http.httpRequest({
-    method: 'POST',
-    url: SB_URL + '/storage/v1/object/cards/' + cleanPath,
-    headers: {
-      apikey: SB_KEY,
-      Authorization: 'Bearer ' + SB_KEY,
-      'Content-Type': contentType,
-      'x-upsert': 'true'
-    },
-    body: buffer,
-    json: false
-  });
-  return SB_URL + '/storage/v1/object/public/cards/' + cleanPath;
+async function logNotif(http, { level = 'info', source = 'n8n', title, details = '', draftId = null }) {
+  try {
+    await sbRest(http, 'system_notifications', {
+      method: 'POST',
+      body: { level, source, title: String(title || '').slice(0, 300), details: String(details || '').slice(0, 4000), draft_id: draftId },
+      prefer: 'return=minimal'
+    });
+  } catch (_e) {}
 }
 
-function parseJsonLoose(raw) {
-  const str = String(raw || '').trim();
-  const fenced = str.match(/\`\`\`(?:json)?\\s*([\\s\\S]*?)\`\`\`/i);
-  const candidate = fenced ? fenced[1].trim() : str;
+async function setJob(http, jobId, idx, detail, summary) {
+  if (!jobId) return;
   try {
-    return JSON.parse(candidate);
-  } catch (_e) {
-    const start = candidate.indexOf('{');
-    const end = candidate.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      return JSON.parse(candidate.slice(start, end + 1));
-    }
-    throw new Error('Failed to parse LLM JSON: ' + candidate.slice(0, 220));
+    const r = await sbRest(http, 'pipeline_jobs?id=eq.' + encodeURIComponent(jobId) + '&select=stages');
+    const st = (Array.isArray(r?.[0]?.stages) ? r[0].stages : []).map((s, i) => ({
+      ...s, status: i < idx ? 'done' : i === idx ? 'running' : 'pending', detail: i === idx ? detail : (s.detail || '')
+    }));
+    await sbRest(http, 'pipeline_jobs?id=eq.' + encodeURIComponent(jobId), {
+      method: 'PATCH', body: { current_stage: idx, stages: st, summary: summary || detail, updated_at: new Date().toISOString() }, prefer: 'return=minimal'
+    });
+  } catch (_e) {}
+}
+
+async function finishJob(http, jobId, summary, draftId = null) {
+  if (!jobId) return;
+  try {
+    const r = await sbRest(http, 'pipeline_jobs?id=eq.' + encodeURIComponent(jobId) + '&select=stages');
+    const st = (Array.isArray(r?.[0]?.stages) ? r[0].stages : []).map(s => ({ ...s, status: 'done' }));
+    await sbRest(http, 'pipeline_jobs?id=eq.' + encodeURIComponent(jobId), {
+      method: 'PATCH', body: { status: 'completed', current_stage: Math.max(0, st.length - 1), stages: st, summary, draft_id: draftId, updated_at: new Date().toISOString() }, prefer: 'return=minimal'
+    });
+  } catch (_e) {}
+}
+
+async function failJob(http, jobId, idx, msg, details = '', draftId = null) {
+  if (!jobId) return;
+  try {
+    const r = await sbRest(http, 'pipeline_jobs?id=eq.' + encodeURIComponent(jobId) + '&select=stages');
+    const st = (Array.isArray(r?.[0]?.stages) ? r[0].stages : []).map((s, i) => ({
+      ...s, status: i < idx ? 'done' : i === idx ? 'failed' : s.status
+    }));
+    await sbRest(http, 'pipeline_jobs?id=eq.' + encodeURIComponent(jobId), {
+      method: 'PATCH', body: { status: 'failed', stages: st, error_message: String(msg).slice(0, 300), error_details: String(details || msg).slice(0, 4000), draft_id: draftId, updated_at: new Date().toISOString() }, prefer: 'return=minimal'
+    });
+  } catch (_e) {}
+}
+
+async function renderViaNewsroom(http, params) {
+  const resp = await http.httpRequest({
+    method: 'POST', url: NR_URL + '/internal/generate-and-render',
+    headers: { 'Content-Type': 'application/json', 'X-TorTuga-Secret': WH_SECRET },
+    body: params, json: true, timeout: 120000
+  });
+  if (!resp?.ok) throw new Error(resp?.error || 'generate-and-render failed');
+  return resp;
+}
+
+function parseJson(raw) {
+  const s = String(raw || '').trim();
+  const f = s.match(/\\\`\\\`\\\`(?:json)?\\s*([\\s\\S]*?)\\\`\\\`\\\`/i);
+  const c = f ? f[1].trim() : s;
+  try { return JSON.parse(c); }
+  catch (_e) {
+    const a = c.indexOf('{'), b = c.lastIndexOf('}');
+    if (a >= 0 && b > a) return JSON.parse(c.slice(a, b + 1));
+    throw new Error('Invalid JSON from model: ' + c.slice(0, 200));
   }
 }
 
 async function orChat(http, { model, system, user, temperature = 0.7, maxTokens = 1600 }) {
-  const resp = await http.httpRequest({
-    method: 'POST',
-    url: 'https://openrouter.ai/api/v1/chat/completions',
-    headers: {
-      Authorization: 'Bearer ' + OR_KEY,
-      'Content-Type': 'application/json',
-      'HTTP-Referer': PUBLIC_SITE_URL,
-      'X-Title': 'A TorTuga Demente'
-    },
-    body: {
-      model,
-      temperature,
-      max_tokens: maxTokens,
-      messages: [
-        ...(system ? [{ role: 'system', content: system }] : []),
-        { role: 'user', content: user }
-      ]
-    },
+  const r = await http.httpRequest({
+    method: 'POST', url: 'https://openrouter.ai/api/v1/chat/completions',
+    headers: { Authorization: 'Bearer ' + OR_KEY, 'Content-Type': 'application/json', 'HTTP-Referer': SITE_URL, 'X-Title': 'A TorTuga Demente' },
+    body: { model, temperature, max_tokens: maxTokens, messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: user }] },
     json: true
   });
-  const content = resp?.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) return content.map(p => p?.text || '').join('\\n');
-  throw new Error('Empty OpenRouter chat response from ' + model);
+  const c = r?.choices?.[0]?.message?.content;
+  if (typeof c === 'string') return c;
+  if (Array.isArray(c)) return c.map(p => p?.text || '').join('\\n');
+  throw new Error('Empty OpenRouter response from ' + model);
 }
 
 async function orEmbed(http, text) {
   try {
-    const resp = await http.httpRequest({
-      method: 'POST',
-      url: 'https://openrouter.ai/api/v1/embeddings',
-      headers: {
-        Authorization: 'Bearer ' + OR_KEY,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': PUBLIC_SITE_URL,
-        'X-Title': 'A TorTuga Demente'
-      },
-      body: {
-        model: MODEL_EMBED,
-        input: String(text || '').slice(0, 4000)
-      },
-      json: true
+    const r = await http.httpRequest({
+      method: 'POST', url: 'https://openrouter.ai/api/v1/embeddings',
+      headers: { Authorization: 'Bearer ' + OR_KEY, 'Content-Type': 'application/json', 'HTTP-Referer': SITE_URL, 'X-Title': 'A TorTuga Demente' },
+      body: { model: M_EMBED, input: String(text || '').slice(0, 4000) }, json: true
     });
-    const vec = resp?.data?.[0]?.embedding;
-    return Array.isArray(vec) && vec.length === 1536 ? vec : null;
-  } catch (_e) {
-    return null;
-  }
+    const v = r?.data?.[0]?.embedding;
+    return Array.isArray(v) && v.length === 1536 ? v : null;
+  } catch (_e) { return null; }
 }
 
-function errMsg(err) {
-  const d = err?.response?.data || err?.cause?.response?.data || err?.description;
-  if (d) return typeof d === 'string' ? d : JSON.stringify(d);
-  return err?.message || String(err);
-}
-
-async function orGenerateImage(http, prompt) {
-  const models = [MODEL_IMAGE, MODEL_IMAGE_FB].filter(Boolean);
-  let lastErr = null;
-  for (const m of models) {
-    try {
-      const isFlux = m.startsWith('black-forest-labs/');
-      const resp = await http.httpRequest({
-        method: 'POST',
-        url: 'https://openrouter.ai/api/v1/chat/completions',
-        headers: {
-          Authorization: 'Bearer ' + OR_KEY,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': PUBLIC_SITE_URL,
-          'X-Title': 'A TorTuga Demente'
-        },
-        body: {
-          model: m,
-          modalities: isFlux ? ['image'] : ['image', 'text'],
-          image_config: { aspect_ratio: '4:5', image_size: '1K' },
-          messages: [{ role: 'user', content: prompt }]
-        },
-        json: true
-      });
-      const msg = resp?.choices?.[0]?.message || {};
-      const imgUrl = msg?.images?.[0]?.image_url?.url || msg?.images?.[0]?.url || '';
-      if (imgUrl.startsWith('data:image/')) {
-        const b64 = imgUrl.split(',')[1];
-        return Buffer.from(b64, 'base64');
-      }
-      if (/^https?:\\/\\//i.test(imgUrl)) {
-        const bin = await http.httpRequest({ method: 'GET', url: imgUrl, encoding: 'arraybuffer', json: false });
-        return Buffer.isBuffer(bin) ? bin : Buffer.from(bin);
-      }
-      throw new Error('No image payload returned by ' + m);
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  throw lastErr || new Error('All OpenRouter image models failed');
-}
-
-async function renderSatoriCard(http, { headline, category, editionNumber, imageBase64, imageUrl }) {
-  const payload = { headline, category, editionNumber: editionNumber ?? null };
-  if (imageBase64) payload.imageBase64 = imageBase64;
-  else if (imageUrl) payload.imageUrl = imageUrl;
-
-  const bin = await http.httpRequest({
-    method: 'POST',
-    url: SATORI_URL + '/render',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    encoding: 'arraybuffer',
-    json: false
-  });
-  return Buffer.isBuffer(bin) ? bin : Buffer.from(bin);
-}
-
-function cleanHashtags(tags) {
-  const base = Array.isArray(tags) ? tags : [];
-  const custom = base
+function cleanTags(tags) {
+  return (Array.isArray(tags) ? tags : [])
     .map(t => String(t || '').trim().toLowerCase().replace(/^#+/, '').replace(/[^a-z0-9à-ÿ_]/gi, ''))
     .filter(t => t && !['tortugademente', 'news', 'noticias'].includes(t))
     .slice(0, 2);
-  return custom;
 }
 
-// Canonical social caption builder enforcing:
-// - Always links to PUBLIC_SITE_URL/?ed=XXXX (never external news source)
-// - 2 topic hashtags + #tortugademente #news #noticias
-// - Always includes "ed. #XXXX"
-// - If platform has a strict char limit and full caption exceeds it:
-//   FIRST: edition number -> hashtags -> "..." -> as much of the caption + link as fits
 function buildSocialCaption({ socialCaption, editionNumber, hashtags, siteUrl, maxChars = 2200, includeHashtags = true, includeClickableUrl = true }) {
-  const edNum = Number(editionNumber || 1);
-  const edLabel = 'ed. #' + String(edNum).padStart(4, '0');
-  const link = (siteUrl || PUBLIC_SITE_URL).replace(/\\/+$/, '') + '/?ed=' + edNum;
-  const customTags = cleanHashtags(hashtags);
-  const tagLine = [...customTags.map(t => '#' + t), '#tortugademente', '#news', '#noticias'].join(' ');
-
-  const cleanBody = String(socialCaption || '')
-    .replace(/Baseado em factos reais[^\\n]*/gi, '')
-    .replace(/El Chigüire Bipolar/gi, '')
-    .trim();
-
+  const ed = Number(editionNumber || 1);
+  const edLabel = 'ed. #' + String(ed).padStart(4, '0');
+  const link = (siteUrl || SITE_URL).replace(/\\/+$/, '') + '/?ed=' + ed;
+  const tagLine = [...cleanTags(hashtags).map(t => '#' + t), '#tortugademente', '#news', '#noticias'].join(' ');
+  const body = String(socialCaption || '').replace(/Baseado em factos reais[^\\n]*/gi, '').replace(/El Chigüire Bipolar/gi, '').trim();
   const linkLine = includeClickableUrl ? link : ('Lê o artigo completo em ' + link);
-  const normalParts = [
-    cleanBody,
-    '',
-    linkLine,
-    ...(includeHashtags ? ['', tagLine] : []),
-    '',
-    edLabel
-  ];
-  const full = normalParts.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
-
+  const full = [body, '', linkLine, ...(includeHashtags ? ['', tagLine] : []), '', edLabel].join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
   if (!maxChars || full.length <= maxChars) return full;
-
-  // Priority truncation format when character limit is exceeded:
-  // ed. #XXXX + hashtags + "..." + as much of caption/link as fits
-  const prefixLines = [
-    edLabel,
-    ...(includeHashtags ? [tagLine] : []),
-    '...'
-  ];
-  const prefix = prefixLines.join('\\n') + '\\n';
+  // Priority truncation layout: edition -> hashtags -> "..." -> as much caption + link as fits
+  const prefix = [edLabel, ...(includeHashtags ? [tagLine] : []), '...'].join('\\n') + '\\n';
   const suffix = '\\n' + link;
   const budget = maxChars - prefix.length - suffix.length;
-
-  if (budget > 20) {
-    const trimmed = cleanBody.slice(0, budget - 1).trimEnd() + '…';
-    return (prefix + trimmed + suffix).slice(0, maxChars);
-  }
-  const fallbackBudget = Math.max(0, maxChars - prefix.length);
-  return (prefix + cleanBody.slice(0, fallbackBudget)).slice(0, maxChars);
+  if (budget > 20) return (prefix + body.slice(0, budget - 1).trimEnd() + '…' + suffix).slice(0, maxChars);
+  return (prefix + body.slice(0, Math.max(0, maxChars - prefix.length))).slice(0, maxChars);
 }
 
-function parseRssXml(xml, outletName, defaultCat) {
-  const items = [];
-  const str = String(xml || '');
-  const itemMatches = str.match(/<item[\\s\\S]*?<\\/item>/gi) || str.match(/<entry[\\s\\S]*?<\\/entry>/gi) || [];
-  for (const block of itemMatches.slice(0, 12)) {
+function parseRss(xml, outlet, cat) {
+  const out = [], s = String(xml || '');
+  const blocks = s.match(/<item[\\s\\S]*?<\\/item>/gi) || s.match(/<entry[\\s\\S]*?<\\/entry>/gi) || [];
+  for (const b of blocks.slice(0, 12)) {
     const pick = (tag) => {
-      const m = block.match(new RegExp('<' + tag + '[^>]*>([\\s\\S]*?)<\\/' + tag + '>', 'i'));
-      if (!m) return '';
-      return m[1].replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();
+      const m = b.match(new RegExp('<' + tag + '[^>]*>([\\s\\S]*?)<\\/' + tag + '>', 'i'));
+      return m ? m[1].replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim() : '';
     };
     const title = pick('title');
     let link = pick('link');
-    if (!link) {
-      const lm = block.match(/<link[^>]+href=["']([^"']+)["']/i);
-      if (lm) link = lm[1].trim();
-    }
-    const pubDate = pick('pubDate') || pick('updated') || pick('published') || '';
+    if (!link) { const lm = b.match(/<link[^>]+href=["']([^"']+)["']/i); if (lm) link = lm[1].trim(); }
     const desc = pick('description') || pick('summary') || '';
-    if (title && /^https?:\\/\\//i.test(link)) {
-      items.push({
-        source_outlet: outletName,
-        default_category: defaultCat,
-        original_title: title,
-        source_url: link,
-        summary: desc.slice(0, 400),
-        published_at: pubDate
-      });
-    }
+    if (title && /^https?:\\/\\//i.test(link)) out.push({ source_outlet: outlet, default_category: cat, original_title: title, source_url: link, summary: desc.slice(0, 400) });
   }
-  return items;
+  return out;
+}
+
+async function publishSinglePlatform(http, { platform, state, d, edNum, edPad, finalCardUrl, siteUrl }) {
+  const headline = (d.edited_headline || d.ai_headline || '').slice(0, 110);
+  const base = { socialCaption: d.social_caption || d.ig_caption || d.lead_paragraph || headline, editionNumber: edNum, hashtags: d.hashtags || [], siteUrl };
+  const fbApi = 'https://graph.facebook.com/v25.0';
+  const metaTok = state.meta_system_user_token || state.ig_access_token || $env.META_SYSTEM_USER_TOKEN;
+  const fbTok = state.fb_page_access_token || $env.FB_PAGE_ACCESS_TOKEN;
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+  if (platform === 'ig_feed') {
+    if (!state.ig_user_id || !metaTok) throw new Error('Instagram credentials missing in system_state');
+    const cap = buildSocialCaption({ ...base, maxChars: 2150, includeClickableUrl: false });
+    const c = await http.httpRequest({ method: 'POST', url: fbApi + '/' + state.ig_user_id + '/media', headers: { Authorization: 'Bearer ' + metaTok, 'Content-Type': 'application/json' }, body: { image_url: finalCardUrl, caption: cap }, json: true });
+    await sleep(4000);
+    const p = await http.httpRequest({ method: 'POST', url: fbApi + '/' + state.ig_user_id + '/media_publish', headers: { Authorization: 'Bearer ' + metaTok, 'Content-Type': 'application/json' }, body: { creation_id: String(c.id) }, json: true });
+    let link = null;
+    try { const m = await http.httpRequest({ method: 'GET', url: fbApi + '/' + p.id + '?fields=permalink', headers: { Authorization: 'Bearer ' + metaTok }, json: true }); link = m.permalink || null; } catch (_e) {}
+    return { ig_container_id: String(c.id), ig_media_id: String(p.id), ig_permalink: link };
+  }
+  if (platform === 'ig_story') {
+    if (!state.ig_user_id || !metaTok) throw new Error('Instagram credentials missing');
+    const c = await http.httpRequest({ method: 'POST', url: fbApi + '/' + state.ig_user_id + '/media', headers: { Authorization: 'Bearer ' + metaTok, 'Content-Type': 'application/json' }, body: { image_url: finalCardUrl, media_type: 'STORIES' }, json: true });
+    await sleep(4000);
+    const p = await http.httpRequest({ method: 'POST', url: fbApi + '/' + state.ig_user_id + '/media_publish', headers: { Authorization: 'Bearer ' + metaTok, 'Content-Type': 'application/json' }, body: { creation_id: String(c.id) }, json: true });
+    return { ig_story_id: String(p.id) };
+  }
+  if (platform === 'fb_feed') {
+    if (!state.fb_page_id || !fbTok) throw new Error('Facebook Page credentials missing');
+    const cap = buildSocialCaption({ ...base, maxChars: 5000, includeClickableUrl: true });
+    const up = await http.httpRequest({ method: 'POST', url: fbApi + '/' + state.fb_page_id + '/photos', headers: { Authorization: 'Bearer ' + fbTok, 'Content-Type': 'application/json' }, body: { url: finalCardUrl, published: false }, json: true });
+    const fp = await http.httpRequest({ method: 'POST', url: fbApi + '/' + state.fb_page_id + '/feed', headers: { Authorization: 'Bearer ' + fbTok, 'Content-Type': 'application/json' }, body: { message: cap, attached_media: [{ media_fbid: String(up.id) }] }, json: true });
+    return { fb_post_id: String(fp.id), fb_permalink: 'https://www.facebook.com/' + String(fp.id) };
+  }
+  if (platform === 'fb_story') {
+    if (!state.fb_page_id || !fbTok) throw new Error('Facebook Page credentials missing');
+    const up = await http.httpRequest({ method: 'POST', url: fbApi + '/' + state.fb_page_id + '/photos', headers: { Authorization: 'Bearer ' + fbTok, 'Content-Type': 'application/json' }, body: { url: finalCardUrl, published: false }, json: true });
+    const st = await http.httpRequest({ method: 'POST', url: fbApi + '/' + state.fb_page_id + '/photo_stories', headers: { Authorization: 'Bearer ' + fbTok, 'Content-Type': 'application/json' }, body: { photo_id: String(up.id) }, json: true });
+    return { fb_story_id: String(st.post_id || st.id || 'ok') };
+  }
+  if (platform === 'threads') {
+    if (!state.threads_user_id || !state.threads_access_token) throw new Error('Threads credentials missing');
+    const cap = buildSocialCaption({ ...base, maxChars: 495, includeClickableUrl: true });
+    const tc = await http.httpRequest({ method: 'POST', url: 'https://graph.threads.net/v1.0/' + state.threads_user_id + '/threads', headers: { Authorization: 'Bearer ' + state.threads_access_token, 'Content-Type': 'application/json' }, body: { media_type: 'IMAGE', image_url: finalCardUrl, text: cap }, json: true });
+    await sleep(4000);
+    const tp = await http.httpRequest({ method: 'POST', url: 'https://graph.threads.net/v1.0/' + state.threads_user_id + '/threads_publish', headers: { Authorization: 'Bearer ' + state.threads_access_token, 'Content-Type': 'application/json' }, body: { creation_id: String(tc.id) }, json: true });
+    let link = null;
+    try { const tm = await http.httpRequest({ method: 'GET', url: 'https://graph.threads.net/v1.0/' + tp.id + '?fields=permalink', headers: { Authorization: 'Bearer ' + state.threads_access_token }, json: true }); link = tm.permalink || null; } catch (_e) {}
+    return { threads_post_id: String(tp.id), threads_permalink: link };
+  }
+  if (platform === 'linkedin') {
+    if (!state.linkedin_person_urn || !state.linkedin_access_token) throw new Error('LinkedIn URN or Access Token missing');
+    const cap = buildSocialCaption({ ...base, maxChars: 2950, includeClickableUrl: true });
+    const liH = { Authorization: 'Bearer ' + state.linkedin_access_token, 'Content-Type': 'application/json', 'Linkedin-Version': '202608', 'X-Restli-Protocol-Version': '2.0.0' };
+    const init = await http.httpRequest({ method: 'POST', url: 'https://api.linkedin.com/rest/images?action=initializeUpload', headers: liH, body: { initializeUploadRequest: { owner: state.linkedin_person_urn } }, json: true });
+    const uploadUrl = init?.value?.uploadUrl, imageUrn = init?.value?.image;
+    if (!uploadUrl || !imageUrn) throw new Error('LinkedIn initializeUpload failed');
+    const put = await http.httpRequest({ method: 'POST', url: NR_URL + '/internal/linkedin-upload', headers: { 'Content-Type': 'application/json', 'X-TorTuga-Secret': WH_SECRET }, body: { uploadUrl, accessToken: state.linkedin_access_token, imageUrl: finalCardUrl }, json: true, timeout: 60000 });
+    if (!put?.ok) throw new Error(put?.error || 'LinkedIn binary PUT failed');
+    const pr = await http.httpRequest({
+      method: 'POST', url: 'https://api.linkedin.com/rest/posts', headers: liH, returnFullResponse: true, json: true,
+      body: { author: state.linkedin_person_urn, commentary: cap, visibility: 'PUBLIC', distribution: { feedDistribution: 'MAIN_FEED', targetEntities: [], thirdPartyDistributionChannels: [] }, content: { media: { id: imageUrn } }, lifecycleState: 'PUBLISHED', isReshareDisabledByAuthor: false }
+    });
+    const urn = pr?.headers?.['x-restli-id'] || pr?.headers?.['X-RestLi-Id'] || 'published';
+    return { linkedin_post_id: String(urn), linkedin_permalink: String(urn).startsWith('urn:') ? ('https://www.linkedin.com/feed/update/' + encodeURIComponent(urn)) : null };
+  }
+  if (platform === 'tiktok') {
+    if (!state.tiktok_access_token) throw new Error('TikTok access token missing');
+    const cap = buildSocialCaption({ ...base, maxChars: 2150, includeClickableUrl: true });
+    const photoUrl = $env.NEWSROOM_PUBLIC_URL ? (String($env.NEWSROOM_PUBLIC_URL).replace(/\\/+$/, '') + '/tiktok-media/ed_' + edPad + '.jpg') : finalCardUrl;
+    const tt = await http.httpRequest({
+      method: 'POST', url: 'https://open.tiktokapis.com/v2/post/publish/content/init/',
+      headers: { Authorization: 'Bearer ' + state.tiktok_access_token, 'Content-Type': 'application/json; charset=UTF-8' },
+      body: { post_info: { title: headline.slice(0, 90), description: cap }, source_info: { source: 'PULL_FROM_URL', photo_cover_index: 0, photo_images: [photoUrl] }, post_mode: 'MEDIA_UPLOAD', media_type: 'PHOTO' },
+      json: true
+    });
+    if (tt?.error?.code && tt.error.code !== 'ok') throw new Error(tt.error.message || tt.error.code);
+    return { tiktok_publish_id: String(tt?.data?.publish_id || 'inbox'), tiktok_status: 'inbox_draft' };
+  }
+  throw new Error('Unknown platform: ' + platform);
 }
 `;
 
-// Helper to construct a clean n8n workflow object
-function makeWorkflow({ id, name, nodes, connections }) {
+function makeWf({ id, name, nodes, connections }) {
   return {
-    id,
-    name,
-    active: false,
-    nodes,
-    connections,
-    settings: {
-      executionOrder: 'v1',
-      timezone: 'Europe/Lisbon',
-      saveDataErrorExecution: 'all',
-      saveDataSuccessExecution: 'none'
-    },
-    meta: { instanceId: 'tortuga-v2' }
+    id, name, active: false, nodes, connections,
+    settings: { executionOrder: 'v1', timezone: 'Europe/Lisbon', saveDataErrorExecution: 'all', saveDataSuccessExecution: 'none' },
+    meta: { instanceId: 'tortuga-v2.1' }
   };
 }
 
 // ============================================================================
-// WORKFLOW 01: VISUAL FACTORY (2x/day: 05:30 & 13:30 Lisbon, 2 drafts/batch = 4/day + Manual Webhook)
+// WORKFLOW 01: VISUAL FACTORY (05:30 & 13:30 Lisbon, 2/batch = 4/day + Webhook)
 // ============================================================================
 const wf01Code = `
-${SHARED_LIB}
-
-const incoming = $input.first()?.json || {};
-// If triggered via webhook, verify secret
-if (incoming.headers) {
-  assertWebhookAuth(incoming.headers);
-}
-
-// 1. Check Kill-Switch
-const stateRows = await sbRest(this.helpers, 'system_state?id=eq.1&select=*');
-const state = Array.isArray(stateRows) ? stateRows[0] : stateRows;
-if (state?.is_paused) {
-  return [{ json: { ok: true, skipped: true, reason: 'Pipeline paused via Kill-Switch' } }];
-}
-
-const batchSize = Math.min(Math.max(Number($env.BATCH_SIZE || 2), 1), 4);
-
-// 2. Fetch 12 RSS Feeds + Google Trends PT in parallel
-const FEEDS = [
-  { url: 'https://www.rtp.pt/noticias/rss', outlet: 'RTP', cat: 'Nacionais' },
-  { url: 'https://feeds.feedburner.com/PublicoRSS', outlet: 'Público', cat: 'Nacionais' },
-  { url: 'https://feeds.feedburner.com/obs-ultimas', outlet: 'Observador', cat: 'Política' },
-  { url: 'https://cnnportugal.iol.pt/rss.xml', outlet: 'CNN Portugal', cat: 'Nacionais' },
-  { url: 'https://www.cmjornal.pt/rss', outlet: 'Correio da Manhã', cat: 'Gente' },
-  { url: 'https://www.lapatilla.com/feed/', outlet: 'La Patilla', cat: 'Internacionais' },
-  { url: 'https://g1.globo.com/dynamo/rss2.xml', outlet: 'G1', cat: 'Internacionais' },
-  { url: 'https://feeds.bbci.co.uk/news/world/rss.xml', outlet: 'BBC World', cat: 'Internacionais' },
-  { url: 'https://www.abola.pt/rss-articles.xml', outlet: 'A Bola', cat: 'Desporto' },
-  { url: 'https://www.noticiasaominuto.com/rss/politica', outlet: 'Notícias ao Minuto', cat: 'Política' },
-  { url: 'https://www.noticiasaominuto.com/rss/fama', outlet: 'Notícias ao Minuto', cat: 'Gente' },
-  { url: 'https://www.noticiasaominuto.com/rss/cultura', outlet: 'Notícias ao Minuto', cat: 'Espetáculo' }
-];
-
-const feedBuckets = await Promise.all(FEEDS.map(async (f) => {
-  try {
-    const xml = await this.helpers.httpRequest({ method: 'GET', url: f.url, json: false, timeout: 12000 });
-    return parseRssXml(xml, f.outlet, f.cat);
-  } catch (_e) {
-    return [];
-  }
-}));
-
-let trends = [];
+${SHARED}
+const inc = $input.first()?.json || {};
+const body = inc.body || inc;
+const jobId = body.job_id || null;
+let stageIdx = 0;
 try {
-  const tXml = await this.helpers.httpRequest({ method: 'GET', url: 'https://trends.google.com/trending/rss?geo=PT', json: false, timeout: 10000 });
-  trends = parseRssXml(tXml, 'Google Trends PT', 'Nacionais').map(x => x.original_title).slice(0, 15);
-} catch (_e) {}
-
-// 3. Fetch Supabase history for dedupe + 5-run category/source cooldowns + active playbook
-const [seenArticles, recentDrafts, playbooks] = await Promise.all([
-  sbRest(this.helpers, 'articles?select=source_url,source_outlet&order=created_at.desc&limit=250'),
-  sbRest(this.helpers, 'drafts?select=category,approval_status,edition_number,article:articles(source_outlet)&order=created_at.desc&limit=40'),
-  sbRest(this.helpers, 'editorial_playbook?is_active=eq.true&order=version.desc&limit=1')
-]);
-
-const seenUrls = new Set((seenArticles || []).map(a => String(a.source_url || '').trim()));
-const playbookRules = playbooks?.[0]?.rules_markdown || 'Sátira lusófona deadpan, humor seco, zero desinformação, sem calão pesado.';
-
-// 5-run Category & Outlet Cooldown
-const activeHistory = (recentDrafts || []).filter(d => !['rejected', 'rerolled'].includes(d.approval_status));
-const blockedCategories = [];
-const blockedOutlets = [];
-const latestPub = activeHistory.find(d => d.approval_status === 'published');
-if (latestPub?.category) blockedCategories.push(latestPub.category);
-if (latestPub?.article?.source_outlet) blockedOutlets.push(latestPub.article.source_outlet);
-
-for (const d of activeHistory) {
-  if (d.category && !blockedCategories.includes(d.category) && blockedCategories.length < 4) {
-    blockedCategories.push(d.category);
+  if (inc.headers) assertAuth(inc.headers);
+  const stRows = await sbRest(this.helpers, 'system_state?id=eq.1&select=*');
+  if (stRows?.[0]?.is_paused) {
+    await finishJob(this.helpers, jobId, 'Skipped — Kill-Switch is active');
+    return [{ json: { ok: true, skipped: true } }];
   }
-  const out = d.article?.source_outlet;
-  if (out && !blockedOutlets.includes(out) && blockedOutlets.length < 5) {
-    blockedOutlets.push(out);
-  }
-}
-const allowedCategories = CATEGORIES.filter(c => !blockedCategories.includes(c));
-const effectiveAllowed = allowedCategories.length >= 2 ? allowedCategories : CATEGORIES;
+  const batchSize = Math.min(Math.max(Number($env.BATCH_SIZE || 2), 1), 4);
+  await setJob(this.helpers, jobId, 0, 'Fetching 12 RSS feeds + Google Trends PT...');
 
-// Round-robin interleave unseen items across outlets
-const byOutlet = new Map();
-for (const list of feedBuckets) {
-  for (const item of list) {
-    if (seenUrls.has(item.source_url)) continue;
-    if (!byOutlet.has(item.source_outlet)) byOutlet.set(item.source_outlet, []);
-    if (byOutlet.get(item.source_outlet).length < 5) byOutlet.get(item.source_outlet).push(item);
-  }
-}
-
-let candidatePool = [];
-const outletKeys = [...byOutlet.keys()].sort(() => Math.random() - 0.5);
-const preferredKeys = outletKeys.filter(k => !blockedOutlets.includes(k));
-const keysToUse = preferredKeys.length >= 4 ? preferredKeys : outletKeys;
-
-for (let round = 0; round < 3; round++) {
-  for (const k of keysToUse) {
-    const arr = byOutlet.get(k) || [];
-    if (arr[round]) candidatePool.push(arr[round]);
-  }
-}
-candidatePool = candidatePool.slice(0, 36);
-
-if (candidatePool.length === 0) {
-  return [{ json: { ok: true, created: 0, reason: 'No fresh unseen RSS articles found' } }];
-}
-
-// 4. Gate 1: OpenRouter Utility Scorer
-const gate1Raw = await orChat(this.helpers, {
-  model: MODEL_UTILITY,
-  temperature: 0.3,
-  system: 'És o Chefe de Redação de "A TorTuga Demente" (jornal satírico lusófono). Devolve APENAS JSON válido.',
-  user: \`Seleciona EXATAMENTE \${batchSize} notícias com maior potencial satírico da lista abaixo.
-REGRAS:
-1. BLOQUEIA mortes, crimes violentos, acidentes fatais ou tragédias pessoais.
-2. Usa APENAS categorias permitidas nesta ronda: \${effectiveAllowed.join(', ')} (escolhe categorias e jornais DISTINTOS entre as \${batchSize} notícias).
-3. Cruzamento com Google Trends PT hoje: \${trends.join(' | ') || 'N/A'}.
-4. Peso editorial: ~60% Portugal/Diáspora, ~25% Global/LatAm, ~15% Brasil (Brasil e LatAm entram em Internacionais ou categoria temática).
-
-Candidatos:
-\${JSON.stringify(candidatePool.map((c, i) => ({ idx: i, outlet: c.source_outlet, cat_hint: c.default_category, title: c.original_title, url: c.source_url })))}
-
-Devolve JSON:
-{"selected":[{"idx":0,"category":"Nacionais|Política|Internacionais|Gente|Desporto|Espetáculo","region_focus":"PT|BR|PT-Diaspora|Global","target_variant":"pt-PT|pt-BR|neutral-PT","reason":"..."}]}\`
-});
-
-const gate1 = parseJsonLoose(gate1Raw);
-const picks = (gate1.selected || []).slice(0, batchSize);
-const createdDrafts = [];
-
-// 5. Process each winning story sequentially
-for (const pick of picks) {
-  const src = candidatePool[pick.idx];
-  if (!src) continue;
-  const category = CATEGORIES.includes(pick.category) ? pick.category : (src.default_category || 'Nacionais');
-  const regionFocus = pick.region_focus || 'PT';
-  const variant = pick.target_variant || 'pt-PT';
-
-  // Scrape clean article body via Jina Reader (fallback to RSS summary)
-  let articleText = src.summary || src.original_title;
+  const FEEDS = [
+    { url: 'https://www.rtp.pt/noticias/rss', outlet: 'RTP', cat: 'Nacionais' },
+    { url: 'https://feeds.feedburner.com/PublicoRSS', outlet: 'Público', cat: 'Nacionais' },
+    { url: 'https://feeds.feedburner.com/obs-ultimas', outlet: 'Observador', cat: 'Política' },
+    { url: 'https://cnnportugal.iol.pt/rss.xml', outlet: 'CNN Portugal', cat: 'Nacionais' },
+    { url: 'https://www.cmjornal.pt/rss', outlet: 'Correio da Manhã', cat: 'Gente' },
+    { url: 'https://www.lapatilla.com/feed/', outlet: 'La Patilla', cat: 'Internacionais' },
+    { url: 'https://g1.globo.com/dynamo/rss2.xml', outlet: 'G1', cat: 'Internacionais' },
+    { url: 'https://feeds.bbci.co.uk/news/world/rss.xml', outlet: 'BBC World', cat: 'Internacionais' },
+    { url: 'https://www.abola.pt/rss-articles.xml', outlet: 'A Bola', cat: 'Desporto' },
+    { url: 'https://www.noticiasaominuto.com/rss/politica', outlet: 'Notícias ao Minuto', cat: 'Política' },
+    { url: 'https://www.noticiasaominuto.com/rss/fama', outlet: 'Notícias ao Minuto', cat: 'Gente' },
+    { url: 'https://www.noticiasaominuto.com/rss/cultura', outlet: 'Notícias ao Minuto', cat: 'Espetáculo' }
+  ];
+  const buckets = await Promise.all(FEEDS.map(async f => {
+    try { return parseRss(await this.helpers.httpRequest({ method: 'GET', url: f.url, json: false, timeout: 12000 }), f.outlet, f.cat); }
+    catch (_e) { return []; }
+  }));
+  let trends = [];
   try {
-    const scraped = await this.helpers.httpRequest({
-      method: 'GET',
-      url: 'https://r.jina.ai/' + src.source_url,
-      headers: { Accept: 'text/plain' },
-      json: false,
-      timeout: 15000
-    });
-    if (scraped && String(scraped).length > 150) {
-      articleText = String(scraped).slice(0, 5500);
-    }
+    trends = parseRss(await this.helpers.httpRequest({ method: 'GET', url: 'https://trends.google.com/trending/rss?geo=PT', json: false, timeout: 10000 }), 'Trends', 'Nacionais').map(x => x.original_title).slice(0, 12);
   } catch (_e) {}
 
-  // Agent 1: Fact Extractor
-  const factsRaw = await orChat(this.helpers, {
-    model: MODEL_UTILITY,
-    temperature: 0.2,
-    system: 'Extrai factos verificáveis em português (traduz se o artigo estiver em espanhol ou inglês). Devolve APENAS JSON válido.',
-    user: \`Artigo (\${src.source_outlet}):
-Título: \${src.original_title}
-Texto: \${articleText}
+  const [seen, recent, pbs] = await Promise.all([
+    sbRest(this.helpers, 'articles?select=source_url&order=created_at.desc&limit=300'),
+    sbRest(this.helpers, 'drafts?select=category,approval_status,article:articles(source_outlet)&order=created_at.desc&limit=40'),
+    sbRest(this.helpers, 'editorial_playbook?is_active=eq.true&order=version.desc&limit=1')
+  ]);
+  const seenUrls = new Set((seen || []).map(a => String(a.source_url || '').trim()));
+  const rules = pbs?.[0]?.rules_markdown || 'Sátira lusófona deadpan, humor seco, sem calão pesado.';
 
-Devolve JSON:
-{"verified_facts":["..."],"key_entities":["..."],"absurd_hook":"o detalhe real mais irónico ou ridículo"}\`
-  });
-  const factSheet = parseJsonLoose(factsRaw);
+  // Strict 5-run category & source diversity cooldown
+  const activeHist = (recent || []).filter(d => !['rejected', 'rerolled'].includes(d.approval_status));
+  const blockedCats = [], blockedOutlets = [];
+  const lastPub = activeHist.find(d => d.approval_status === 'published');
+  if (lastPub?.category) blockedCats.push(lastPub.category);
+  if (lastPub?.article?.source_outlet) blockedOutlets.push(lastPub.article.source_outlet);
+  for (const d of activeHist) {
+    if (d.category && !blockedCats.includes(d.category) && blockedCats.length < 4) blockedCats.push(d.category);
+    const o = d.article?.source_outlet;
+    if (o && !blockedOutlets.includes(o) && blockedOutlets.length < 5) blockedOutlets.push(o);
+  }
+  const allowedCats = CATS.filter(c => !blockedCats.includes(c));
+  const effCats = allowedCats.length >= batchSize ? allowedCats : CATS;
 
-  // Phase 4 Loop 3: Generate Embedding & Retrieve Dynamic Few-Shot (Top-3 HoF + 2 HoS)
-  const storyEmbedding = await orEmbed(this.helpers, src.original_title + ' ' + (factSheet.absurd_hook || ''));
-  let fewShot = { hall_of_fame: [], hall_of_shame: [] };
-  if (storyEmbedding) {
+  // Round-robin interleave across shuffled outlets (never let 1 fast RSS dominate)
+  const byOutlet = new Map();
+  for (const list of buckets) {
+    for (const it of list) {
+      if (seenUrls.has(it.source_url)) continue;
+      if (!byOutlet.has(it.source_outlet)) byOutlet.set(it.source_outlet, []);
+      if (byOutlet.get(it.source_outlet).length < 4) byOutlet.get(it.source_outlet).push(it);
+    }
+  }
+  const allOutlets = [...byOutlet.keys()].sort(() => Math.random() - 0.5);
+  const freshOutlets = allOutlets.filter(k => !blockedOutlets.includes(k));
+  const useOutlets = freshOutlets.length >= 4 ? freshOutlets : allOutlets;
+  let pool = [];
+  for (let r = 0; r < 3; r++) {
+    for (const k of useOutlets) { const arr = byOutlet.get(k) || []; if (arr[r]) pool.push(arr[r]); }
+  }
+  pool = pool.slice(0, 36);
+  if (!pool.length) {
+    await finishJob(this.helpers, jobId, 'No unseen RSS stories available');
+    return [{ json: { ok: true, created: 0 } }];
+  }
+
+  stageIdx = 1;
+  await setJob(this.helpers, jobId, 1, 'Gate 1 scoring ' + pool.length + ' diverse articles...');
+  const g1 = parseJson(await orChat(this.helpers, {
+    model: M_UTIL, temperature: 0.3,
+    system: 'És o Chefe de Redação de "A TorTuga Demente". Devolve APENAS JSON válido.',
+    user: 'Seleciona EXATAMENTE ' + batchSize + ' notícias com maior potencial satírico.\\nREGRAS:\\n1. BLOQUEIA mortes, crimes violentos, acidentes fatais ou tragédias.\\n2. Usa APENAS categorias permitidas: ' + effCats.join(', ') + ' (categorias e jornais DISTINTOS entre si).\\n3. Trends PT: ' + (trends.join(' | ') || 'N/A') + '.\\nCandidatos:\\n' + JSON.stringify(pool.map((c, i) => ({ idx: i, outlet: c.source_outlet, cat_hint: c.default_category, title: c.original_title }))) + '\\nJSON: {"selected":[{"idx":0,"category":"...","region_focus":"PT|BR|Global","target_variant":"pt-PT|pt-BR|neutral-PT"}]}'
+  }));
+
+  // Enforce distinct outlets & distinct categories in code too
+  const picks = [], usedCats = new Set(), usedOut = new Set();
+  for (const p of (g1.selected || [])) {
+    const src = pool[p.idx];
+    if (!src) continue;
+    const cat = effCats.includes(p.category) ? p.category : (effCats.find(c => !usedCats.has(c)) || CATS[0]);
+    if (usedOut.has(src.source_outlet) && picks.length > 0) continue;
+    usedCats.add(cat); usedOut.add(src.source_outlet);
+    picks.push({ ...p, src, cat });
+    if (picks.length >= batchSize) break;
+  }
+
+  const created = [];
+  for (let i = 0; i < picks.length; i++) {
+    const { src, cat, region_focus = 'PT', target_variant = 'pt-PT' } = picks[i];
+    stageIdx = 2;
+    await setJob(this.helpers, jobId, 2, 'Writers Room (' + (i + 1) + '/' + picks.length + '): ' + cat + ' — ' + src.source_outlet);
+
+    let txt = src.summary || src.original_title;
     try {
-      fewShot = await sbRest(this.helpers, 'rpc/match_few_shot_examples', {
-        method: 'POST',
-        body: {
-          p_embedding: '[' + storyEmbedding.join(',') + ']',
-          p_category: category,
-          p_variant: variant
-        },
-        prefer: null
-      }) || fewShot;
+      const sc = await this.helpers.httpRequest({ method: 'GET', url: 'https://r.jina.ai/' + src.source_url, headers: { Accept: 'text/plain' }, json: false, timeout: 15000 });
+      if (sc && String(sc).length > 150) txt = String(sc).slice(0, 5000);
     } catch (_e) {}
+
+    const facts = parseJson(await orChat(this.helpers, {
+      model: M_UTIL, temperature: 0.2,
+      system: 'Extrai factos verificáveis em português. Devolve APENAS JSON válido.',
+      user: 'Artigo (' + src.source_outlet + '): ' + src.original_title + '\\n' + txt + '\\nJSON: {"verified_facts":["..."],"absurd_hook":"..."}'
+    }));
+
+    const emb = await orEmbed(this.helpers, src.original_title + ' ' + (facts.absurd_hook || ''));
+    let fs = { hall_of_fame: [], hall_of_shame: [] };
+    if (emb) {
+      try { fs = await sbRest(this.helpers, 'rpc/match_few_shot_examples', { method: 'POST', body: { p_embedding: '[' + emb.join(',') + ']', p_category: cat, p_variant: target_variant }, prefer: null }) || fs; } catch (_e) {}
+    }
+
+    const draft = parseJson(await orChat(this.helpers, {
+      model: M_COMEDY, temperature: 0.85, maxTokens: 2000,
+      system: 'És a sala de guionistas de "A TorTuga Demente".\\nPLAYBOOK:\\n' + rules + '\\nHALL OF FAME: ' + JSON.stringify(fs.hall_of_fame) + '\\nHALL OF SHAME (erros de execução/comédia, NÃO do tema): ' + JSON.stringify(fs.hall_of_shame) + '\\nNUNCA menciones "El Chigüire Bipolar" nem "Baseado em factos reais". Variante: ' + target_variant + '. Devolve APENAS JSON válido.',
+      user: 'Categoria: ' + cat + '\\nFact Sheet: ' + JSON.stringify(facts) + '\\nEscreve JSON:\\n{"headline":"manchete satírica máx 105 chars","full_article_body":"artigo cómico completo 2-3 parágrafos (~150 palavras) SEM hashtags","social_caption":"versão curta e punchy máx 240 chars SEM link/hashtags/ed.","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"English 4:5 portrait editorial satirical illustration prompt, bottom negative space, zero text"}'
+    }));
+
+    const [savedArt] = await sbRest(this.helpers, 'articles', {
+      method: 'POST',
+      body: { source_url: src.source_url, source_outlet: src.source_outlet, original_title: src.original_title, scraped_markdown: txt.slice(0, 3000), region_focus, status: 'drafted' }
+    });
+    const headline = String(draft.headline || '').slice(0, 110);
+    const [savedDraft] = await sbRest(this.helpers, 'drafts', {
+      method: 'POST',
+      body: {
+        article_id: savedArt.id, category: cat, fact_sheet: facts, pitched_angles: [headline],
+        ai_headline: headline, ai_original_headline: headline,
+        lead_paragraph: draft.full_article_body, full_article_body: draft.full_article_body,
+        social_caption: String(draft.social_caption || '').slice(0, 340),
+        ig_caption: String(draft.social_caption || '').slice(0, 340),
+        hashtags: cleanTags(draft.hashtags), comedy_device: draft.comedy_device || 'ironia',
+        region_focus, language_variant: target_variant, image_prompt: draft.image_prompt,
+        approval_status: 'pending', edition_number: null,
+        ...(emb ? { embedding: '[' + emb.join(',') + ']' } : {})
+      }
+    });
+
+    stageIdx = 3;
+    await setJob(this.helpers, jobId, 3, 'Generating artwork (' + (i + 1) + '/' + picks.length + ') via OpenRouter...');
+    stageIdx = 4;
+    const rendered = await renderViaNewsroom(this.helpers, {
+      draftId: savedDraft.id, prompt: draft.image_prompt, headline, category: cat, editionNumber: null, generateImage: true
+    });
+    await sbRest(this.helpers, 'drafts?id=eq.' + savedDraft.id, { method: 'PATCH', body: { card_image_url: rendered.card_url } });
+    created.push({ id: savedDraft.id, category: cat, headline, card_image_url: rendered.card_url });
   }
 
-  // Agent 2: Writers' Room (Claude Sonnet 5.5) -> Longer Web Article + Briefed Punchy Social Caption + 2 Hashtags + Image Prompt
-  const pitchRaw = await orChat(this.helpers, {
-    model: MODEL_COMEDY,
-    temperature: 0.85,
-    maxTokens: 2000,
-    system: \`És a sala de guionistas de "A TorTuga Demente".
-PLAYBOOK ATIVO:
-\${playbookRules}
-
-EXEMPLOS HALL OF FAME (imita o ritmo e ironia):
-\${JSON.stringify(fewShot.hall_of_fame || [])}
-
-EXEMPLOS HALL OF SHAME (EVITA estes erros):
-\${JSON.stringify(fewShot.hall_of_shame || [])}
-
-REGRAS ABSOLUTAS:
-- NUNCA menciones "El Chigüire Bipolar" nem "Baseado em factos reais".
-- Variante linguística: \${variant} (lusófona acessível, sem calão pesado).
-- Devolve APENAS JSON válido.\`,
-    user: \`Categoria: \${category} | Região: \${regionFocus}
-Fact Sheet real: \${JSON.stringify(factSheet)}
-
-Escreve:
-1. headline: manchete satírica deadpan em português (máx. 14 palavras, punchline seca).
-2. full_article_body: artigo cómico completo para o website (2 a 3 parágrafos curtos em estilo jornalismo sério absurdo, ~120-180 palavras).
-3. social_caption: versão MUITO mais breve, curta e com punch do artigo para redes sociais (2-3 frases secas, máx. 220 caracteres, SEM hashtags, SEM link, SEM "ed. #").
-4. hashtags: array com EXATAMENTE 2 hashtags relevantes ao tema em português, minúsculas, sem espaços nem "#" (ex: ["lisboa", "comboios"]).
-5. comedy_device: recurso cómico usado (ex: "ironia burocrática", "exagero literal", "inversão de papéis").
-6. image_prompt: prompt em INGLÊS para ilustração/foto editorial satírica 4:5 portrait, com espaço negativo limpo em baixo para o título, ZERO texto/letras/logótipos na imagem.
-
-Devolve JSON:
-{"headline":"...","full_article_body":"...","social_caption":"...","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"..."}\`
-  });
-  let draft = parseJsonLoose(pitchRaw);
-
-  // Agent 3: Critic Pass
-  const criticRaw = await orChat(this.helpers, {
-    model: MODEL_UTILITY,
-    temperature: 0.2,
-    system: 'És o Editor Crítico de "A TorTuga Demente". Verifica tom, variante linguística e clareza satírica. Devolve APENAS JSON válido.',
-    user: \`Variante pedida: \${variant}
-Rascunho: \${JSON.stringify(draft)}
-Se estiver bom, devolve {"status":"PASS"}. Se precisares de afinar a manchete ou legenda, devolve {"status":"REWRITE","headline":"...","social_caption":"..."}\`
-  });
-  const critic = parseJsonLoose(criticRaw);
-  if (critic.status === 'REWRITE') {
-    if (critic.headline) draft.headline = critic.headline;
-    if (critic.social_caption) draft.social_caption = critic.social_caption;
-  }
-
-  // Save Article & Draft to Supabase
-  const [savedArticle] = await sbRest(this.helpers, 'articles', {
-    method: 'POST',
-    body: {
-      source_url: src.source_url,
-      source_outlet: src.source_outlet,
-      original_title: src.original_title,
-      scraped_markdown: articleText.slice(0, 3000),
-      region_focus: regionFocus,
-      status: 'drafted'
-    }
-  });
-
-  const cleanTags = cleanHashtags(draft.hashtags);
-  const [savedDraft] = await sbRest(this.helpers, 'drafts', {
-    method: 'POST',
-    body: {
-      article_id: savedArticle.id,
-      category,
-      fact_sheet: factSheet || {},
-      pitched_angles: [draft.headline],
-      ai_headline: draft.headline,
-      ai_original_headline: draft.headline,
-      lead_paragraph: draft.full_article_body,
-      full_article_body: draft.full_article_body,
-      social_caption: draft.social_caption,
-      ig_caption: draft.social_caption,
-      hashtags: cleanTags,
-      comedy_device: draft.comedy_device || 'ironia burocrática',
-      region_focus: regionFocus,
-      language_variant: variant,
-      image_prompt: draft.image_prompt,
-      approval_status: 'pending',
-      edition_number: null,
-      ...(storyEmbedding ? { embedding: '[' + storyEmbedding.join(',') + ']' } : {})
-    }
-  });
-
-  // Generate Editorial Artwork via OpenRouter & Render DRAFT Card via Satori
-  const rawImgBuf = await orGenerateImage(this.helpers, draft.image_prompt);
-  await sbUploadStorage(this.helpers, 'raw_' + savedDraft.id + '.jpg', rawImgBuf, 'image/jpeg');
-
-  const cardBuf = await renderSatoriCard(this.helpers, {
-    headline: draft.headline,
-    category,
-    editionNumber: null,
-    imageBase64: rawImgBuf.toString('base64')
-  });
-  const cardUrl = await sbUploadStorage(this.helpers, 'card_' + savedDraft.id + '.jpg', cardBuf, 'image/jpeg');
-
-  await sbRest(this.helpers, 'drafts?id=eq.' + savedDraft.id, {
-    method: 'PATCH',
-    body: { card_image_url: cardUrl }
-  });
-
-  createdDrafts.push({ id: savedDraft.id, category, headline: draft.headline, card_image_url: cardUrl });
+  await finishJob(this.helpers, jobId, 'Generated ' + created.length + ' fresh draft(s)!', created[0]?.id || null);
+  await logNotif(this.helpers, { level: 'success', source: 'visual_factory', title: 'Generated ' + created.length + ' new draft(s)', details: created.map(c => '[' + c.category + '] ' + c.headline).join('\\n') });
+  return [{ json: { ok: true, created: created.length, drafts: created } }];
+} catch (err) {
+  const m = errMsg(err);
+  await failJob(this.helpers, jobId, stageIdx, 'Visual Factory failed', m);
+  await logNotif(this.helpers, { level: 'error', source: 'visual_factory', title: 'Visual Factory failed: ' + m.slice(0, 120), details: m });
+  return [{ json: { ok: false, error: m } }];
 }
-
-return [{ json: { ok: true, created: createdDrafts.length, drafts: createdDrafts } }];
 `;
 
-const wf01 = makeWorkflow({
-  id: 'tortugaV2VisualFactory',
-  name: '01_TorTuga_v2_Visual_Factory',
+const wf01 = makeWf({
+  id: 'tortugaV2VisualFactory', name: '01_TorTuga_v2_Visual_Factory',
   nodes: [
-    {
-      id: 'sched-01',
-      name: 'Schedule: 05:30 & 13:30 Lisbon',
-      type: 'n8n-nodes-base.scheduleTrigger',
-      typeVersion: 1.2,
-      position: [180, 220],
-      parameters: {
-        rule: {
-          interval: [{ field: 'cronExpression', expression: '30 5,13 * * *' }]
-        }
-      }
-    },
-    {
-      id: 'wh-01',
-      name: 'Webhook: Manual Trigger Factory',
-      type: 'n8n-nodes-base.webhook',
-      typeVersion: 2,
-      position: [180, 420],
-      webhookId: 'tortuga-trigger-factory',
-      parameters: {
-        httpMethod: 'POST',
-        path: 'tortuga/trigger-factory',
-        responseMode: 'onReceived',
-        options: {}
-      }
-    },
-    {
-      id: 'code-01',
-      name: 'Code: Run OpenRouter Visual Factory',
-      type: 'n8n-nodes-base.code',
-      typeVersion: 2,
-      position: [520, 320],
-      parameters: {
-        mode: 'runOnceForAllItems',
-        jsCode: wf01Code
-      }
-    }
+    { id: 's1', name: 'Schedule: 05:30 & 13:30 Lisbon', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2, position: [180, 200], parameters: { rule: { interval: [{ field: 'cronExpression', expression: '30 5,13 * * *' }] } } },
+    { id: 'w1', name: 'Webhook: Manual Trigger Factory', type: 'n8n-nodes-base.webhook', typeVersion: 2, position: [180, 400], webhookId: 'tortuga-trigger-factory', parameters: { httpMethod: 'POST', path: 'tortuga/trigger-factory', responseMode: 'onReceived', options: {} } },
+    { id: 'c1', name: 'Code: Run OpenRouter Visual Factory', type: 'n8n-nodes-base.code', typeVersion: 2, position: [520, 300], parameters: { mode: 'runOnceForAllItems', jsCode: wf01Code } }
   ],
   connections: {
     'Schedule: 05:30 & 13:30 Lisbon': { main: [[{ node: 'Code: Run OpenRouter Visual Factory', type: 'main', index: 0 }]] },
@@ -672,361 +478,324 @@ const wf01 = makeWorkflow({
 });
 
 // ============================================================================
-// WORKFLOW 02: NEWSROOM CONTROL API (/create, /edit-headline, /reroll)
+// WORKFLOW 02: NEWSROOM CONTROL API (/create, /edit-headline, /reroll, /retry-platform)
 // ============================================================================
-const wf02CreateCode = `
-${SHARED_LIB}
-
+const wf02Create = `
+${SHARED}
+const inc = $input.first()?.json || {};
+const b = inc.body || inc;
+const jobId = b.job_id || null;
+let stageIdx = 0;
 try {
-const req = $input.first()?.json || {};
-assertWebhookAuth(req.headers);
-const body = req.body || req;
+  assertAuth(inc.headers);
+  const rawPrompt = String(b.prompt || '').replace(/^<|>$/g, '').trim();
+  const customSourceName = String(b.source_name || '').trim();
+  const customSourceUrl = String(b.source_url || '').trim();
+  if (!rawPrompt && !customSourceUrl) throw new Error('Prompt or Source URL is required');
 
-const rawPrompt = String(body.prompt || '').replace(/^<|>$/g, '').trim();
-if (!rawPrompt) throw new Error('Prompt or URL is required');
+  const forcedCat = CATS.includes(b.category) ? b.category : null;
+  const isPriority = b.is_manual_priority !== false;
+  const effectiveUrl = /^https?:\\/\\//i.test(customSourceUrl) ? customSourceUrl : (/^https?:\\/\\//i.test(rawPrompt) ? rawPrompt : '');
 
-const forcedCat = CATEGORIES.includes(body.category) ? body.category : null;
-const isPriority = body.is_manual_priority !== false;
-const isUrl = /^https?:\\/\\//i.test(rawPrompt);
-
-let scrapedText = rawPrompt;
-let sourceOutlet = 'Manual Prompt';
-if (isUrl) {
-  try {
-    sourceOutlet = new URL(rawPrompt).hostname.replace(/^www\\./i, '');
-  } catch (_e) {}
-  try {
-    const scraped = await this.helpers.httpRequest({
-      method: 'GET',
-      url: 'https://r.jina.ai/' + rawPrompt,
-      headers: { Accept: 'text/plain' },
-      json: false,
-      timeout: 15000
-    });
-    if (scraped && String(scraped).length > 100) scrapedText = String(scraped).slice(0, 5500);
-  } catch (_e) {}
-}
-
-const playbooks = await sbRest(this.helpers, 'editorial_playbook?is_active=eq.true&order=version.desc&limit=1');
-const playbookRules = playbooks?.[0]?.rules_markdown || 'Sátira lusófona deadpan.';
-
-const storyEmbedding = await orEmbed(this.helpers, rawPrompt + ' ' + scrapedText.slice(0, 500));
-let fewShot = { hall_of_fame: [], hall_of_shame: [] };
-if (storyEmbedding) {
-  try {
-    fewShot = await sbRest(this.helpers, 'rpc/match_few_shot_examples', {
-      method: 'POST',
-      body: { p_embedding: '[' + storyEmbedding.join(',') + ']', p_category: forcedCat },
-      prefer: null
-    }) || fewShot;
-  } catch (_e) {}
-}
-
-const pitchRaw = await orChat(this.helpers, {
-  model: MODEL_COMEDY,
-  temperature: 0.88,
-  maxTokens: 2000,
-  system: \`És a sala de guionistas de "A TorTuga Demente".
-PLAYBOOK ATIVO: \${playbookRules}
-HALL OF FAME: \${JSON.stringify(fewShot.hall_of_fame || [])}
-REGRAS: Pode ser sátira inventada, rumor ou notícia real (comédia em primeiro lugar). NUNCA menciones "El Chigüire Bipolar" nem "Baseado em factos reais". Devolve APENAS JSON válido.\`,
-  user: \`Input do editor: \${scrapedText}
-Categoria: \${forcedCat || 'escolhe a melhor entre: ' + CATEGORIES.join(', ')}
-
-Devolve JSON:
-{"category":"Nacionais|Política|Internacionais|Gente|Desporto|Espetáculo","language_variant":"pt-PT|pt-BR|neutral-PT","headline":"máx. 14 palavras","full_article_body":"2-3 parágrafos satíricos completos para o site (~140 palavras)","social_caption":"versão curta e com punch para redes sociais (máx. 220 chars, sem links/hashtags/ed.)","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"English 4:5 portrait editorial illustration prompt, bottom negative space, zero text"}\`
-});
-
-const draft = parseJsonLoose(pitchRaw);
-const finalCat = forcedCat || (CATEGORIES.includes(draft.category) ? draft.category : 'Gente');
-
-const [savedArticle] = await sbRest(this.helpers, 'articles', {
-  method: 'POST',
-  body: {
-    source_url: isUrl ? rawPrompt : ('manual://' + Date.now()),
-    source_outlet: sourceOutlet,
-    original_title: rawPrompt.slice(0, 200),
-    scraped_markdown: scrapedText.slice(0, 3000),
-    region_focus: 'PT',
-    status: 'drafted'
+  await setJob(this.helpers, jobId, 0, effectiveUrl ? ('Reading source: ' + effectiveUrl) : 'Preparing manual prompt...');
+  let scraped = rawPrompt;
+  let sourceOutlet = customSourceName || 'Manual Prompt';
+  if (effectiveUrl) {
+    if (!customSourceName) { try { sourceOutlet = new URL(effectiveUrl).hostname.replace(/^www\\./i, ''); } catch (_e) {} }
+    try {
+      const sc = await this.helpers.httpRequest({ method: 'GET', url: 'https://r.jina.ai/' + effectiveUrl, headers: { Accept: 'text/plain' }, json: false, timeout: 15000 });
+      if (sc && String(sc).length > 100) scraped = (rawPrompt ? ('Nota do editor: ' + rawPrompt + '\\n\\n') : '') + String(sc).slice(0, 5000);
+    } catch (_e) {}
   }
-});
 
-const [savedDraft] = await sbRest(this.helpers, 'drafts', {
-  method: 'POST',
-  body: {
-    article_id: savedArticle.id,
-    category: finalCat,
-    region_focus: 'PT',
-    fact_sheet: { manual_prompt: rawPrompt, source_outlet: sourceOutlet },
-    pitched_angles: [draft.headline],
-    ai_headline: draft.headline,
-    ai_original_headline: draft.headline,
-    lead_paragraph: draft.full_article_body,
-    full_article_body: draft.full_article_body,
-    social_caption: draft.social_caption,
-    ig_caption: draft.social_caption,
-    hashtags: cleanHashtags(draft.hashtags),
-    comedy_device: draft.comedy_device || 'manual',
-    language_variant: draft.language_variant || 'pt-PT',
-    image_prompt: draft.image_prompt,
-    is_manual_priority: isPriority,
-    approval_status: 'pending',
-    edition_number: null,
-    ...(storyEmbedding ? { embedding: '[' + storyEmbedding.join(',') + ']' } : {})
-  }
-});
+  stageIdx = 1;
+  await setJob(this.helpers, jobId, 1, 'Writers Room pitching headline, article & caption...');
+  const pbs = await sbRest(this.helpers, 'editorial_playbook?is_active=eq.true&order=version.desc&limit=1');
+  const rules = pbs?.[0]?.rules_markdown || 'Sátira lusófona deadpan.';
+  const emb = await orEmbed(this.helpers, rawPrompt + ' ' + scraped.slice(0, 500));
+  let fs = { hall_of_fame: [], hall_of_shame: [] };
+  if (emb) { try { fs = await sbRest(this.helpers, 'rpc/match_few_shot_examples', { method: 'POST', body: { p_embedding: '[' + emb.join(',') + ']', p_category: forcedCat }, prefer: null }) || fs; } catch (_e) {} }
 
-const rawImgBuf = await orGenerateImage(this.helpers, draft.image_prompt);
-await sbUploadStorage(this.helpers, 'raw_' + savedDraft.id + '.jpg', rawImgBuf, 'image/jpeg');
+  const pitch = parseJson(await orChat(this.helpers, {
+    model: M_COMEDY, temperature: 0.88, maxTokens: 2000,
+    system: 'És a sala de guionistas de "A TorTuga Demente". PLAYBOOK: ' + rules + '\\nHALL OF FAME: ' + JSON.stringify(fs.hall_of_fame) + '\\nNUNCA menciones "El Chigüire Bipolar" nem "Baseado em factos reais". Devolve APENAS JSON válido.',
+    user: 'Input: ' + scraped + '\\nCategoria: ' + (forcedCat || ('escolhe entre: ' + CATS.join(', '))) + '\\nJSON: {"category":"...","language_variant":"pt-PT|pt-BR|neutral-PT","headline":"máx 105 chars","full_article_body":"2-3 parágrafos completos (~150 palavras) SEM hashtags","social_caption":"versão curta punchy máx 240 chars SEM link/hashtags/ed.","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"English 4:5 portrait editorial illustration prompt, bottom negative space, zero text"}'
+  }));
 
-const cardBuf = await renderSatoriCard(this.helpers, {
-  headline: draft.headline,
-  category: finalCat,
-  editionNumber: null,
-  imageBase64: rawImgBuf.toString('base64')
-});
-const cardUrl = await sbUploadStorage(this.helpers, 'card_' + savedDraft.id + '.jpg', cardBuf, 'image/jpeg');
-
-await sbRest(this.helpers, 'drafts?id=eq.' + savedDraft.id, {
-  method: 'PATCH',
-  body: { card_image_url: cardUrl }
-});
-
-return [{ json: { ok: true, draft_id: savedDraft.id, category: finalCat, headline: draft.headline, card_image_url: cardUrl } }];
-} catch (err) {
-  return [{ json: { ok: false, error: errMsg(err) } }];
-}
-`;
-
-const wf02EditCode = `
-${SHARED_LIB}
-
-try {
-const req = $input.first()?.json || {};
-assertWebhookAuth(req.headers);
-const body = req.body || req;
-const draftId = String(body.draft_id || '').trim();
-const newHeadline = String(body.new_headline || '').trim();
-if (!draftId || !newHeadline) throw new Error('draft_id and new_headline are required');
-
-const rows = await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(draftId) + '&select=*');
-const d = rows?.[0];
-if (!d) throw new Error('Draft not found');
-
-const rawUrl = SB_URL + '/storage/v1/object/public/cards/raw_' + draftId + '.jpg';
-const cardBuf = await renderSatoriCard(this.helpers, {
-  headline: newHeadline,
-  category: d.category,
-  editionNumber: d.edition_number ?? null,
-  imageUrl: rawUrl
-});
-const cardUrl = await sbUploadStorage(this.helpers, 'card_' + draftId + '.jpg', cardBuf, 'image/jpeg');
-
-await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(draftId), {
-  method: 'PATCH',
-  body: {
-    ai_headline: newHeadline,
-    edited_headline: newHeadline,
-    card_image_url: cardUrl
-  }
-});
-
-return [{ json: { ok: true, draft_id: draftId, headline: newHeadline, card_image_url: cardUrl } }];
-} catch (err) {
-  return [{ json: { ok: false, error: errMsg(err) } }];
-}
-`;
-
-const wf02RerollCode = `
-${SHARED_LIB}
-
-try {
-const req = $input.first()?.json || {};
-assertWebhookAuth(req.headers);
-const body = req.body || req;
-const oldId = String(body.draft_id || '').trim();
-if (!oldId) throw new Error('draft_id is required');
-
-const rows = await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(oldId) + '&select=*,article:articles(*)');
-const old = rows?.[0];
-if (!old) throw new Error('Draft not found');
-
-await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(oldId), {
-  method: 'PATCH',
-  body: { approval_status: 'rerolled', queue_status: 'cancelled' }
-});
-
-const playbooks = await sbRest(this.helpers, 'editorial_playbook?is_active=eq.true&order=version.desc&limit=1');
-const playbookRules = playbooks?.[0]?.rules_markdown || '';
-
-const pitchRaw = await orChat(this.helpers, {
-  model: MODEL_COMEDY,
-  temperature: 0.92,
-  maxTokens: 2000,
-  system: \`És a sala de guionistas de "A TorTuga Demente". PLAYBOOK: \${playbookRules}. Cria um ângulo cómico COMPLETAMENTE DIFERENTE da manchete rejeitada. Devolve APENAS JSON válido.\`,
-  user: \`Notícia base: \${old.article?.original_title || ''} — \${(old.article?.scraped_markdown || '').slice(0, 1500)}
-Fact Sheet: \${JSON.stringify(old.fact_sheet || {})}
-Manchete anterior REJEITADA (NÃO repitas): "\${old.ai_headline}"
-Categoria: \${old.category}
-
-Devolve JSON:
-{"headline":"nova manchete máx. 14 palavras","full_article_body":"2-3 parágrafos satíricos","social_caption":"versão curta e punchy máx. 220 chars","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"fresh English 4:5 portrait editorial illustration prompt, bottom negative space, zero text"}\`
-});
-const fresh = parseJsonLoose(pitchRaw);
-
-const [saved] = await sbRest(this.helpers, 'drafts', {
-  method: 'POST',
-  body: {
-    article_id: old.article_id,
-    category: old.category,
-    fact_sheet: old.fact_sheet || {},
-    pitched_angles: [fresh.headline],
-    ai_headline: fresh.headline,
-    ai_original_headline: fresh.headline,
-    lead_paragraph: fresh.full_article_body,
-    full_article_body: fresh.full_article_body,
-    social_caption: fresh.social_caption,
-    ig_caption: fresh.social_caption,
-    hashtags: cleanHashtags(fresh.hashtags),
-    comedy_device: fresh.comedy_device || 'reroll',
-    region_focus: old.region_focus || 'PT',
-    language_variant: old.language_variant || 'pt-PT',
-    image_prompt: fresh.image_prompt,
-    is_manual_priority: Boolean(old.is_manual_priority),
-    approval_status: 'pending',
-    edition_number: null
-  }
-});
-
-const rawImgBuf = await orGenerateImage(this.helpers, fresh.image_prompt);
-await sbUploadStorage(this.helpers, 'raw_' + saved.id + '.jpg', rawImgBuf, 'image/jpeg');
-
-const cardBuf = await renderSatoriCard(this.helpers, {
-  headline: fresh.headline,
-  category: old.category,
-  editionNumber: null,
-  imageBase64: rawImgBuf.toString('base64')
-});
-const cardUrl = await sbUploadStorage(this.helpers, 'card_' + saved.id + '.jpg', cardBuf, 'image/jpeg');
-
-await sbRest(this.helpers, 'drafts?id=eq.' + saved.id, {
-  method: 'PATCH',
-  body: { card_image_url: cardUrl }
-});
-
-return [{ json: { ok: true, old_draft_id: oldId, new_draft_id: saved.id, headline: fresh.headline, card_image_url: cardUrl } }];
-} catch (err) {
-  return [{ json: { ok: false, error: errMsg(err) } }];
-}
-`;
-
-const wf02 = makeWorkflow({
-  id: 'tortugaV2NewsroomApi',
-  name: '02_TorTuga_v2_Newsroom_API',
-  nodes: [
-    {
-      id: 'wh-create', name: 'Webhook: /create', type: 'n8n-nodes-base.webhook', typeVersion: 2,
-      position: [180, 140], webhookId: 'tortuga-create',
-      parameters: { httpMethod: 'POST', path: 'tortuga/create', responseMode: 'responseNode', options: {} }
-    },
-    {
-      id: 'code-create', name: 'Code: Manual Create Draft', type: 'n8n-nodes-base.code', typeVersion: 2,
-      position: [460, 140], parameters: { mode: 'runOnceForAllItems', jsCode: wf02CreateCode }
-    },
-    {
-      id: 'resp-create', name: 'Respond: /create', type: 'n8n-nodes-base.respondToWebhook', typeVersion: 1.1,
-      position: [740, 140], parameters: { respondWith: 'firstIncomingItem', options: {} }
-    },
-    {
-      id: 'wh-edit', name: 'Webhook: /edit-headline', type: 'n8n-nodes-base.webhook', typeVersion: 2,
-      position: [180, 340], webhookId: 'tortuga-edit-headline',
-      parameters: { httpMethod: 'POST', path: 'tortuga/edit-headline', responseMode: 'responseNode', options: {} }
-    },
-    {
-      id: 'code-edit', name: 'Code: Re-Render Edited Headline', type: 'n8n-nodes-base.code', typeVersion: 2,
-      position: [460, 340], parameters: { mode: 'runOnceForAllItems', jsCode: wf02EditCode }
-    },
-    {
-      id: 'resp-edit', name: 'Respond: /edit-headline', type: 'n8n-nodes-base.respondToWebhook', typeVersion: 1.1,
-      position: [740, 340], parameters: { respondWith: 'firstIncomingItem', options: {} }
-    },
-    {
-      id: 'wh-reroll', name: 'Webhook: /reroll', type: 'n8n-nodes-base.webhook', typeVersion: 2,
-      position: [180, 540], webhookId: 'tortuga-reroll',
-      parameters: { httpMethod: 'POST', path: 'tortuga/reroll', responseMode: 'responseNode', options: {} }
-    },
-    {
-      id: 'code-reroll', name: 'Code: Reroll Draft', type: 'n8n-nodes-base.code', typeVersion: 2,
-      position: [460, 540], parameters: { mode: 'runOnceForAllItems', jsCode: wf02RerollCode }
-    },
-    {
-      id: 'resp-reroll', name: 'Respond: /reroll', type: 'n8n-nodes-base.respondToWebhook', typeVersion: 1.1,
-      position: [740, 540], parameters: { respondWith: 'firstIncomingItem', options: {} }
+  const finalCat = forcedCat || (CATS.includes(pitch.category) ? pitch.category : 'Gente');
+  const headline = String(pitch.headline || '').slice(0, 110);
+  const [savedArt] = await sbRest(this.helpers, 'articles', {
+    method: 'POST',
+    body: { source_url: effectiveUrl || ('manual://' + Date.now()), source_outlet: sourceOutlet, original_title: (rawPrompt || effectiveUrl).slice(0, 200), scraped_markdown: scraped.slice(0, 3000), region_focus: 'PT', status: 'drafted' }
+  });
+  const [savedDraft] = await sbRest(this.helpers, 'drafts', {
+    method: 'POST',
+    body: {
+      article_id: savedArt.id, category: finalCat, region_focus: 'PT',
+      fact_sheet: { manual_prompt: rawPrompt, source_name: sourceOutlet, source_url: effectiveUrl || null },
+      pitched_angles: [headline], ai_headline: headline, ai_original_headline: headline,
+      lead_paragraph: pitch.full_article_body, full_article_body: pitch.full_article_body,
+      social_caption: String(pitch.social_caption || '').slice(0, 340),
+      ig_caption: String(pitch.social_caption || '').slice(0, 340),
+      hashtags: cleanTags(pitch.hashtags), comedy_device: pitch.comedy_device || 'manual',
+      language_variant: pitch.language_variant || 'pt-PT', image_prompt: pitch.image_prompt,
+      is_manual_priority: isPriority, approval_status: 'pending', edition_number: null,
+      ...(emb ? { embedding: '[' + emb.join(',') + ']' } : {})
     }
+  });
+
+  stageIdx = 2;
+  await setJob(this.helpers, jobId, 2, 'Generating artwork & rendering 4:5 card...');
+  const rendered = await renderViaNewsroom(this.helpers, {
+    draftId: savedDraft.id, prompt: pitch.image_prompt, headline, category: finalCat, editionNumber: null, generateImage: true
+  });
+  stageIdx = 3;
+  await setJob(this.helpers, jobId, 3, 'Uploading final card...');
+  await sbRest(this.helpers, 'drafts?id=eq.' + savedDraft.id, { method: 'PATCH', body: { card_image_url: rendered.card_url } });
+
+  await finishJob(this.helpers, jobId, 'Manual draft ready: ' + headline, savedDraft.id);
+  await logNotif(this.helpers, { level: 'success', source: 'studio', title: 'Manual draft created: ' + headline, draftId: savedDraft.id });
+  return [{ json: { ok: true, draft_id: savedDraft.id, headline, card_image_url: rendered.card_url } }];
+} catch (err) {
+  const m = errMsg(err);
+  await failJob(this.helpers, jobId, stageIdx, 'Studio /create failed', m);
+  await logNotif(this.helpers, { level: 'error', source: 'studio', title: 'Studio creation failed: ' + m.slice(0, 120), details: m });
+  return [{ json: { ok: false, error: m } }];
+}
+`;
+
+const wf02Edit = `
+${SHARED}
+const inc = $input.first()?.json || {};
+const b = inc.body || inc;
+const jobId = b.job_id || null;
+let stageIdx = 0;
+try {
+  assertAuth(inc.headers);
+  const id = String(b.draft_id || '').trim();
+  const newHeadline = String(b.new_headline || '').trim().slice(0, 110);
+  if (!id || !newHeadline) throw new Error('draft_id and new_headline are required');
+
+  const rows = await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(id) + '&select=*');
+  const d = rows?.[0];
+  if (!d) throw new Error('Draft not found');
+
+  await setJob(this.helpers, jobId, 0, 'Saving text edits to Supabase...');
+  const patch = { ai_headline: newHeadline, edited_headline: newHeadline };
+  if (b.new_social_caption !== undefined) {
+    const sc = String(b.new_social_caption).trim().slice(0, 340);
+    patch.social_caption = sc; patch.ig_caption = sc;
+  }
+  if (b.new_article_body !== undefined) {
+    const ab = String(b.new_article_body).trim().slice(0, 2000);
+    patch.full_article_body = ab; patch.lead_paragraph = ab;
+  }
+  if (Array.isArray(b.new_hashtags)) patch.hashtags = cleanTags(b.new_hashtags);
+
+  stageIdx = 1;
+  await setJob(this.helpers, jobId, 1, 'Re-rendering 4:5 card over saved artwork...');
+  let rendered;
+  try {
+    rendered = await renderViaNewsroom(this.helpers, { draftId: id, headline: newHeadline, category: d.category, editionNumber: d.edition_number ?? null, generateImage: false });
+  } catch (_rawErr) {
+    // If legacy raw_<id>.jpg was corrupt, auto-regenerate fresh artwork transparently!
+    rendered = await renderViaNewsroom(this.helpers, { draftId: id, prompt: d.image_prompt || newHeadline, headline: newHeadline, category: d.category, editionNumber: d.edition_number ?? null, generateImage: true });
+  }
+  patch.card_image_url = rendered.card_url;
+  await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(id), { method: 'PATCH', body: patch });
+
+  await finishJob(this.helpers, jobId, 'Editing Bay saved & card re-rendered!', id);
+  await logNotif(this.helpers, { level: 'success', source: 'editing_bay', title: 'Updated card: ' + newHeadline, draftId: id });
+  return [{ json: { ok: true, draft_id: id, headline: newHeadline, card_image_url: rendered.card_url } }];
+} catch (err) {
+  const m = errMsg(err);
+  await failJob(this.helpers, jobId, stageIdx, 'Editing Bay save failed', m, b.draft_id || null);
+  await logNotif(this.helpers, { level: 'error', source: 'editing_bay', title: 'Edit save failed: ' + m.slice(0, 120), details: m, draftId: b.draft_id || null });
+  return [{ json: { ok: false, error: m } }];
+}
+`;
+
+const wf02Reroll = `
+${SHARED}
+const inc = $input.first()?.json || {};
+const b = inc.body || inc;
+const jobId = b.job_id || null;
+let stageIdx = 0;
+try {
+  assertAuth(inc.headers);
+  const id = String(b.draft_id || '').trim();
+  const mode = ['text', 'image', 'both'].includes(b.mode) ? b.mode : 'both';
+  if (!id) throw new Error('draft_id is required');
+
+  await setJob(this.helpers, jobId, 0, 'Loading draft (' + mode.toUpperCase() + ' reroll)...');
+  const rows = await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(id) + '&select=*,article:articles(*)');
+  const d = rows?.[0];
+  if (!d) throw new Error('Draft not found');
+
+  let headline = d.edited_headline || d.ai_headline;
+  let imgPrompt = d.image_prompt || headline;
+  const patch = {};
+
+  if (mode === 'text' || mode === 'both') {
+    stageIdx = 1;
+    await setJob(this.helpers, jobId, 1, 'Writers Room crafting fresh satirical angle...');
+    const pbs = await sbRest(this.helpers, 'editorial_playbook?is_active=eq.true&order=version.desc&limit=1');
+    const pitch = parseJson(await orChat(this.helpers, {
+      model: M_COMEDY, temperature: 0.92, maxTokens: 2000,
+      system: 'És a sala de guionistas de "A TorTuga Demente". PLAYBOOK: ' + (pbs?.[0]?.rules_markdown || '') + '. Cria um ângulo COMPLETAMENTE DIFERENTE. Devolve APENAS JSON válido.',
+      user: 'Notícia: ' + (d.article?.original_title || '') + ' — ' + String(d.article?.scraped_markdown || '').slice(0, 1500) + '\\nFact Sheet: ' + JSON.stringify(d.fact_sheet || {}) + '\\nManchete anterior (NÃO repitas): "' + headline + '"\\nCategoria: ' + d.category + '\\nJSON: {"headline":"máx 105 chars","full_article_body":"2-3 parágrafos SEM hashtags","social_caption":"versão curta máx 240 chars SEM link/hashtags/ed.","hashtags":["tag1","tag2"],"comedy_device":"...","image_prompt":"fresh English 4:5 portrait editorial satirical illustration prompt, bottom negative space, zero text"}'
+    }));
+    headline = String(pitch.headline || headline).slice(0, 110);
+    patch.ai_headline = headline;
+    patch.edited_headline = null;
+    patch.lead_paragraph = pitch.full_article_body;
+    patch.full_article_body = pitch.full_article_body;
+    patch.social_caption = String(pitch.social_caption || '').slice(0, 340);
+    patch.ig_caption = patch.social_caption;
+    patch.hashtags = cleanTags(pitch.hashtags);
+    patch.comedy_device = pitch.comedy_device || 'reroll';
+    if (mode === 'both' && pitch.image_prompt) { imgPrompt = pitch.image_prompt; patch.image_prompt = imgPrompt; }
+  } else {
+    stageIdx = 1;
+    await setJob(this.helpers, jobId, 1, 'Crafting fresh visual concept for existing text...');
+    const vp = parseJson(await orChat(this.helpers, {
+      model: M_UTIL, temperature: 0.9, maxTokens: 400,
+      system: 'Create a brand-new editorial satirical illustration prompt in English. Return JSON only.',
+      user: 'Headline: ' + headline + '\\nOld prompt (do something visually different): ' + imgPrompt + '\\nJSON: {"image_prompt":"English 4:5 portrait satirical editorial illustration, clean bottom negative space, zero text"}'
+    }));
+    imgPrompt = vp.image_prompt || imgPrompt;
+    patch.image_prompt = imgPrompt;
+  }
+
+  const regenImage = (mode === 'image' || mode === 'both');
+  stageIdx = 2;
+  await setJob(this.helpers, jobId, 2, regenImage ? 'Generating fresh artwork via OpenRouter...' : 'Reusing existing artwork...');
+  stageIdx = 3;
+  await setJob(this.helpers, jobId, 3, 'Rendering 4:5 card via Satori & uploading...');
+  let rendered;
+  try {
+    rendered = await renderViaNewsroom(this.helpers, { draftId: id, prompt: imgPrompt, headline, category: d.category, editionNumber: d.edition_number ?? null, generateImage: regenImage });
+  } catch (e) {
+    if (!regenImage) {
+      // Auto-heal corrupt raw image if text-only reroll hit a broken legacy raw file
+      rendered = await renderViaNewsroom(this.helpers, { draftId: id, prompt: imgPrompt, headline, category: d.category, editionNumber: d.edition_number ?? null, generateImage: true });
+    } else { throw e; }
+  }
+  patch.card_image_url = rendered.card_url;
+  await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(id), { method: 'PATCH', body: patch });
+
+  await finishJob(this.helpers, jobId, 'Reroll (' + mode + ') complete!', id);
+  await logNotif(this.helpers, { level: 'success', source: 'reroll', title: 'Reroll (' + mode + ') succeeded: ' + headline, draftId: id });
+  return [{ json: { ok: true, draft_id: id, mode, headline, card_image_url: rendered.card_url } }];
+} catch (err) {
+  const m = errMsg(err);
+  await failJob(this.helpers, jobId, stageIdx, 'Reroll failed', m, b.draft_id || null);
+  await logNotif(this.helpers, { level: 'error', source: 'reroll', title: 'Reroll failed: ' + m.slice(0, 120), details: m, draftId: b.draft_id || null });
+  return [{ json: { ok: false, error: m } }];
+}
+`;
+
+const wf02Retry = `
+${SHARED}
+const inc = $input.first()?.json || {};
+const b = inc.body || inc;
+const jobId = b.job_id || null;
+let stageIdx = 0;
+try {
+  assertAuth(inc.headers);
+  const id = String(b.draft_id || '').trim();
+  const platform = String(b.platform || '').trim();
+  if (!id || !platform) throw new Error('draft_id and platform are required');
+
+  await setJob(this.helpers, jobId, 0, 'Loading published edition for ' + platform + ' retry...');
+  const [[state], [d]] = await Promise.all([
+    sbRest(this.helpers, 'system_state?id=eq.1&select=*'),
+    sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(id) + '&select=*')
+  ]);
+  if (!d || !d.edition_number) throw new Error('Published edition not found');
+
+  const edNum = Number(d.edition_number);
+  const edPad = String(edNum).padStart(4, '0');
+  const cardUrl = d.card_image_url || (SB_URL + '/storage/v1/object/public/cards/published/ed_' + edPad + '.jpg');
+
+  stageIdx = 1;
+  await setJob(this.helpers, jobId, 1, 'Retrying ' + platform.toUpperCase() + ' API...');
+  const res = await publishSinglePlatform(this.helpers, { platform, state, d, edNum, edPad, finalCardUrl: cardUrl, siteUrl: state.public_site_url || SITE_URL });
+
+  const nextErrs = { ...(d.platform_errors || {}) };
+  delete nextErrs[platform];
+  await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(id), {
+    method: 'PATCH',
+    body: { ...res, platform_errors: nextErrs, publish_error: Object.keys(nextErrs).length ? Object.entries(nextErrs).map(([k, v]) => k + ': ' + v).join(' | ') : null }
+  });
+
+  await finishJob(this.helpers, jobId, platform.toUpperCase() + ' retry succeeded for ed. #' + edPad, id);
+  await logNotif(this.helpers, { level: 'success', source: 'retry_publish', title: platform.toUpperCase() + ' retry succeeded (ed. #' + edPad + ')', draftId: id });
+  return [{ json: { ok: true, platform, result: res } }];
+} catch (err) {
+  const m = errMsg(err);
+  try {
+    const [d] = await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(b.draft_id) + '&select=platform_errors');
+    const nextErrs = { ...(d?.platform_errors || {}), [b.platform]: m };
+    await sbRest(this.helpers, 'drafts?id=eq.' + encodeURIComponent(b.draft_id), { method: 'PATCH', body: { platform_errors: nextErrs } });
+  } catch (_e) {}
+  await failJob(this.helpers, jobId, stageIdx, 'Retry ' + b.platform + ' failed', m, b.draft_id || null);
+  await logNotif(this.helpers, { level: 'error', source: 'retry_publish', title: 'Retry ' + b.platform + ' failed: ' + m.slice(0, 110), details: m, draftId: b.draft_id || null });
+  return [{ json: { ok: false, error: m } }];
+}
+`;
+
+const wf02 = makeWf({
+  id: 'tortugaV2NewsroomApi', name: '02_TorTuga_v2_Newsroom_API',
+  nodes: [
+    { id: 'wh-cr', name: 'Webhook: /create', type: 'n8n-nodes-base.webhook', typeVersion: 2, position: [160, 120], webhookId: 'tortuga-create', parameters: { httpMethod: 'POST', path: 'tortuga/create', responseMode: 'onReceived', options: {} } },
+    { id: 'cd-cr', name: 'Code: Studio Create', type: 'n8n-nodes-base.code', typeVersion: 2, position: [460, 120], parameters: { mode: 'runOnceForAllItems', jsCode: wf02Create } },
+    { id: 'wh-ed', name: 'Webhook: /edit-headline', type: 'n8n-nodes-base.webhook', typeVersion: 2, position: [160, 300], webhookId: 'tortuga-edit-headline', parameters: { httpMethod: 'POST', path: 'tortuga/edit-headline', responseMode: 'onReceived', options: {} } },
+    { id: 'cd-ed', name: 'Code: Editing Bay Save', type: 'n8n-nodes-base.code', typeVersion: 2, position: [460, 300], parameters: { mode: 'runOnceForAllItems', jsCode: wf02Edit } },
+    { id: 'wh-rr', name: 'Webhook: /reroll', type: 'n8n-nodes-base.webhook', typeVersion: 2, position: [160, 480], webhookId: 'tortuga-reroll', parameters: { httpMethod: 'POST', path: 'tortuga/reroll', responseMode: 'onReceived', options: {} } },
+    { id: 'cd-rr', name: 'Code: 3-Mode Reroll', type: 'n8n-nodes-base.code', typeVersion: 2, position: [460, 480], parameters: { mode: 'runOnceForAllItems', jsCode: wf02Reroll } },
+    { id: 'wh-rt', name: 'Webhook: /retry-platform', type: 'n8n-nodes-base.webhook', typeVersion: 2, position: [160, 660], webhookId: 'tortuga-retry-platform', parameters: { httpMethod: 'POST', path: 'tortuga/retry-platform', responseMode: 'onReceived', options: {} } },
+    { id: 'cd-rt', name: 'Code: Retry Failed Platform', type: 'n8n-nodes-base.code', typeVersion: 2, position: [460, 660], parameters: { mode: 'runOnceForAllItems', jsCode: wf02Retry } }
   ],
   connections: {
-    'Webhook: /create': { main: [[{ node: 'Code: Manual Create Draft', type: 'main', index: 0 }]] },
-    'Code: Manual Create Draft': { main: [[{ node: 'Respond: /create', type: 'main', index: 0 }]] },
-    'Webhook: /edit-headline': { main: [[{ node: 'Code: Re-Render Edited Headline', type: 'main', index: 0 }]] },
-    'Code: Re-Render Edited Headline': { main: [[{ node: 'Respond: /edit-headline', type: 'main', index: 0 }]] },
-    'Webhook: /reroll': { main: [[{ node: 'Code: Reroll Draft', type: 'main', index: 0 }]] },
-    'Code: Reroll Draft': { main: [[{ node: 'Respond: /reroll', type: 'main', index: 0 }]] }
+    'Webhook: /create': { main: [[{ node: 'Code: Studio Create', type: 'main', index: 0 }]] },
+    'Webhook: /edit-headline': { main: [[{ node: 'Code: Editing Bay Save', type: 'main', index: 0 }]] },
+    'Webhook: /reroll': { main: [[{ node: 'Code: 3-Mode Reroll', type: 'main', index: 0 }]] },
+    'Webhook: /retry-platform': { main: [[{ node: 'Code: Retry Failed Platform', type: 'main', index: 0 }]] }
   }
 });
 
 // ============================================================================
-// WORKFLOW 03: OMNI-PUBLISHER (IG Feed + IG Story + FB Feed + FB Story + Threads + LinkedIn + TikTok Draft)
+// WORKFLOW 03: OMNI-PUBLISHER (Binary-Safe Stamp + Structured Platform Errors)
 // ============================================================================
 const wf03Code = `
-${SHARED_LIB}
-
+${SHARED}
 const isLive = String($env.IG_PUBLISH_MODE || 'live').toLowerCase() === 'live';
-const claim = await sbRest(this.helpers, 'rpc/claim_due_queued_post', {
-  method: 'POST',
-  body: { p_is_live: isLive },
-  prefer: null
-});
-
-if (!claim?.claimed || !claim?.draft) {
-  return [{ json: { claimed: false, reason: claim?.reason || 'No due posts' } }];
-}
+const claim = await sbRest(this.helpers, 'rpc/claim_due_queued_post', { method: 'POST', body: { p_is_live: isLive }, prefer: null });
+if (!claim?.claimed || !claim?.draft) return [{ json: { claimed: false, reason: claim?.reason || 'No due posts' } }];
 
 const d = claim.draft;
 const edNum = Number(d.edition_number || 1);
 const edPad = String(edNum).padStart(4, '0');
-const headline = d.edited_headline || d.ai_headline;
-const siteUrl = claim.public_site_url || PUBLIC_SITE_URL;
+const headline = (d.edited_headline || d.ai_headline || '').slice(0, 110);
+const siteUrl = claim.public_site_url || SITE_URL;
 
-// 1. Stamp real #XXXX edition card over saved raw_<id>.jpg via Satori
-const rawUrl = SB_URL + '/storage/v1/object/public/cards/raw_' + d.id + '.jpg';
-let stampedBuf;
+let finalCardUrl;
 try {
-  stampedBuf = await renderSatoriCard(this.helpers, {
-    headline,
-    category: d.category,
-    editionNumber: edNum,
-    imageUrl: rawUrl
-  });
-} catch (_e) {
-  // Fallback if legacy draft only had card_image_url without raw_<id>.jpg
-  const fallbackBin = await this.helpers.httpRequest({ method: 'GET', url: d.card_image_url, encoding: 'arraybuffer', json: false });
-  stampedBuf = Buffer.isBuffer(fallbackBin) ? fallbackBin : Buffer.from(fallbackBin);
+  let rendered;
+  try {
+    rendered = await renderViaNewsroom(this.helpers, { draftId: d.id, headline, category: d.category, editionNumber: edNum, generateImage: false, cardUploadPath: 'published/ed_' + edPad + '.jpg' });
+  } catch (_rawErr) {
+    // Auto-heal if raw_<id>.jpg was missing or corrupted by old n8n Buffer bug
+    rendered = await renderViaNewsroom(this.helpers, { draftId: d.id, prompt: d.image_prompt || headline, headline, category: d.category, editionNumber: edNum, generateImage: true, cardUploadPath: 'published/ed_' + edPad + '.jpg' });
+  }
+  finalCardUrl = rendered.card_url;
+} catch (err) {
+  const m = 'Card stamp failed: ' + errMsg(err);
+  await sbRest(this.helpers, 'rpc/mark_post_publish_failed', { method: 'POST', body: { p_draft_id: d.id, p_error: m }, prefer: null });
+  await logNotif(this.helpers, { level: 'error', source: 'omni_publisher', title: 'Edition #' + edPad + ' card render failed', details: m, draftId: d.id });
+  return [{ json: { ok: false, error: m } }];
 }
-const finalCardUrl = await sbUploadStorage(this.helpers, 'published/ed_' + edPad + '.jpg', stampedBuf, 'image/jpeg');
-
-// Build per-platform canonical captions
-const baseCaptionArgs = {
-  socialCaption: d.social_caption || d.ig_caption || d.lead_paragraph || headline,
-  editionNumber: edNum,
-  hashtags: d.hashtags || [],
-  siteUrl
-};
-const igCaption = buildSocialCaption({ ...baseCaptionArgs, maxChars: 2150, includeHashtags: true, includeClickableUrl: false });
-const fbCaption = buildSocialCaption({ ...baseCaptionArgs, maxChars: 5000, includeHashtags: true, includeClickableUrl: true });
-const thCaption = buildSocialCaption({ ...baseCaptionArgs, maxChars: 495,  includeHashtags: true, includeClickableUrl: true });
-const liCaption = buildSocialCaption({ ...baseCaptionArgs, maxChars: 2950, includeHashtags: true, includeClickableUrl: true });
-const ttCaption = buildSocialCaption({ ...baseCaptionArgs, maxChars: 2150, includeHashtags: true, includeClickableUrl: true });
 
 const results = {
   ig_container_id: null, ig_media_id: null, ig_permalink: null, ig_story_id: null,
@@ -1035,645 +804,233 @@ const results = {
   linkedin_post_id: null, linkedin_permalink: null,
   tiktok_publish_id: null, tiktok_status: null
 };
-const errors = [];
+const platErrors = {};
 let successCount = 0;
 
-const metaToken = claim.meta_system_user_token || claim.ig_access_token || $env.META_SYSTEM_USER_TOKEN;
-const fbToken = claim.fb_page_access_token || $env.FB_PAGE_ACCESS_TOKEN;
-const fbApi = 'https://graph.facebook.com/v25.0';
+const enabledTargets = [];
+if (isLive && claim.ig_user_id && (claim.meta_system_user_token || claim.ig_access_token)) enabledTargets.push('ig_feed');
+if (isLive && claim.ig_story_enabled && claim.ig_user_id && (claim.meta_system_user_token || claim.ig_access_token)) enabledTargets.push('ig_story');
+if (isLive && claim.fb_page_id && claim.fb_page_access_token && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('fb_feed');
+if (isLive && claim.fb_story_enabled && claim.fb_page_id && claim.fb_page_access_token && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('fb_story');
+if (isLive && claim.threads_user_id && claim.threads_access_token && String($env.THREADS_PUBLISH_ENABLED || 'true') === 'true') enabledTargets.push('threads');
+if (isLive && claim.linkedin_enabled && claim.linkedin_person_urn && claim.linkedin_access_token) enabledTargets.push('linkedin');
+if (isLive && claim.tiktok_enabled && claim.tiktok_access_token) enabledTargets.push('tiktok');
 
-async function sleep(ms) { await new Promise(r => setTimeout(r, ms)); }
-
-// 2A. INSTAGRAM FEED
-if (isLive && claim.ig_user_id && metaToken) {
+for (const plat of enabledTargets) {
   try {
-    const c = await this.helpers.httpRequest({
-      method: 'POST',
-      url: fbApi + '/' + claim.ig_user_id + '/media',
-      headers: { Authorization: 'Bearer ' + metaToken, 'Content-Type': 'application/json' },
-      body: { image_url: finalCardUrl, caption: igCaption },
-      json: true
-    });
-    results.ig_container_id = String(c.id);
-    await sleep(4000);
-    const p = await this.helpers.httpRequest({
-      method: 'POST',
-      url: fbApi + '/' + claim.ig_user_id + '/media_publish',
-      headers: { Authorization: 'Bearer ' + metaToken, 'Content-Type': 'application/json' },
-      body: { creation_id: results.ig_container_id },
-      json: true
-    });
-    results.ig_media_id = String(p.id);
-    try {
-      const meta = await this.helpers.httpRequest({
-        method: 'GET',
-        url: fbApi + '/' + results.ig_media_id + '?fields=permalink',
-        headers: { Authorization: 'Bearer ' + metaToken },
-        json: true
-      });
-      results.ig_permalink = meta.permalink || null;
-    } catch (_e) {}
-    successCount++;
+    const r = await publishSinglePlatform(this.helpers, { platform: plat, state: claim, d, edNum, edPad, finalCardUrl, siteUrl });
+    Object.assign(results, r);
+    if (!['ig_story', 'fb_story'].includes(plat)) successCount++;
   } catch (err) {
-    errors.push('IG Feed: ' + (err.message || err));
+    platErrors[plat] = errMsg(err);
   }
 }
 
-// 2B. INSTAGRAM PHOTO STORY
-if (isLive && claim.ig_story_enabled && claim.ig_user_id && metaToken) {
-  try {
-    const sc = await this.helpers.httpRequest({
-      method: 'POST',
-      url: fbApi + '/' + claim.ig_user_id + '/media',
-      headers: { Authorization: 'Bearer ' + metaToken, 'Content-Type': 'application/json' },
-      body: { image_url: finalCardUrl, media_type: 'STORIES' },
-      json: true
-    });
-    await sleep(4000);
-    const sp = await this.helpers.httpRequest({
-      method: 'POST',
-      url: fbApi + '/' + claim.ig_user_id + '/media_publish',
-      headers: { Authorization: 'Bearer ' + metaToken, 'Content-Type': 'application/json' },
-      body: { creation_id: String(sc.id) },
-      json: true
-    });
-    results.ig_story_id = String(sp.id);
-  } catch (err) {
-    errors.push('IG Story: ' + (err.message || err));
-  }
-}
+const errSummary = Object.entries(platErrors).map(([k, v]) => k + ': ' + v).join('\\n');
 
-// 3A. FACEBOOK PAGE FRONT PAGE FEED (2-Step Unpublished Photo -> /feed Fix)
-if (isLive && claim.fb_page_id && fbToken && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') {
-  try {
-    const up = await this.helpers.httpRequest({
-      method: 'POST',
-      url: fbApi + '/' + claim.fb_page_id + '/photos',
-      headers: { Authorization: 'Bearer ' + fbToken, 'Content-Type': 'application/json' },
-      body: { url: finalCardUrl, published: false },
-      json: true
-    });
-    const fp = await this.helpers.httpRequest({
-      method: 'POST',
-      url: fbApi + '/' + claim.fb_page_id + '/feed',
-      headers: { Authorization: 'Bearer ' + fbToken, 'Content-Type': 'application/json' },
-      body: { message: fbCaption, attached_media: [{ media_fbid: String(up.id) }] },
-      json: true
-    });
-    results.fb_post_id = String(fp.id);
-    results.fb_permalink = 'https://www.facebook.com/' + results.fb_post_id;
-    successCount++;
-  } catch (err) {
-    errors.push('FB Feed: ' + (err.message || err));
-  }
-}
-
-// 3B. FACEBOOK PAGE PHOTO STORY (Separate Unpublished Photo -> /photo_stories)
-if (isLive && claim.fb_story_enabled && claim.fb_page_id && fbToken && String($env.FB_PUBLISH_ENABLED || 'true') === 'true') {
-  try {
-    const sup = await this.helpers.httpRequest({
-      method: 'POST',
-      url: fbApi + '/' + claim.fb_page_id + '/photos',
-      headers: { Authorization: 'Bearer ' + fbToken, 'Content-Type': 'application/json' },
-      body: { url: finalCardUrl, published: false },
-      json: true
-    });
-    const st = await this.helpers.httpRequest({
-      method: 'POST',
-      url: fbApi + '/' + claim.fb_page_id + '/photo_stories',
-      headers: { Authorization: 'Bearer ' + fbToken, 'Content-Type': 'application/json' },
-      body: { photo_id: String(sup.id) },
-      json: true
-    });
-    results.fb_story_id = String(st.post_id || st.id || 'ok');
-  } catch (err) {
-    errors.push('FB Story: ' + (err.message || err));
-  }
-}
-
-// 4. THREADS (500-char Guarded Caption)
-if (isLive && claim.threads_user_id && claim.threads_access_token && String($env.THREADS_PUBLISH_ENABLED || 'true') === 'true') {
-  try {
-    const tc = await this.helpers.httpRequest({
-      method: 'POST',
-      url: 'https://graph.threads.net/v1.0/' + claim.threads_user_id + '/threads',
-      headers: { Authorization: 'Bearer ' + claim.threads_access_token, 'Content-Type': 'application/json' },
-      body: { media_type: 'IMAGE', image_url: finalCardUrl, text: thCaption },
-      json: true
-    });
-    await sleep(4000);
-    const tp = await this.helpers.httpRequest({
-      method: 'POST',
-      url: 'https://graph.threads.net/v1.0/' + claim.threads_user_id + '/threads_publish',
-      headers: { Authorization: 'Bearer ' + claim.threads_access_token, 'Content-Type': 'application/json' },
-      body: { creation_id: String(tc.id) },
-      json: true
-    });
-    results.threads_post_id = String(tp.id);
-    try {
-      const tm = await this.helpers.httpRequest({
-        method: 'GET',
-        url: 'https://graph.threads.net/v1.0/' + results.threads_post_id + '?fields=permalink',
-        headers: { Authorization: 'Bearer ' + claim.threads_access_token },
-        json: true
-      });
-      results.threads_permalink = tm.permalink || null;
-    } catch (_e) {}
-    successCount++;
-  } catch (err) {
-    errors.push('Threads: ' + (err.message || err));
-  }
-}
-
-// 5. LINKEDIN PERSONAL PROFILE (3-Step Official /rest/images + /rest/posts)
-if (isLive && claim.linkedin_enabled && claim.linkedin_person_urn && claim.linkedin_access_token) {
-  try {
-    const liHeaders = {
-      Authorization: 'Bearer ' + claim.linkedin_access_token,
-      'Content-Type': 'application/json',
-      'Linkedin-Version': '202608',
-      'X-Restli-Protocol-Version': '2.0.0'
-    };
-    const init = await this.helpers.httpRequest({
-      method: 'POST',
-      url: 'https://api.linkedin.com/rest/images?action=initializeUpload',
-      headers: liHeaders,
-      body: { initializeUploadRequest: { owner: claim.linkedin_person_urn } },
-      json: true
-    });
-    const uploadUrl = init?.value?.uploadUrl;
-    const imageUrn = init?.value?.image;
-    if (!uploadUrl || !imageUrn) throw new Error('LinkedIn initializeUpload missing uploadUrl/image');
-
-    await this.helpers.httpRequest({
-      method: 'PUT',
-      url: uploadUrl,
-      headers: { Authorization: 'Bearer ' + claim.linkedin_access_token, 'Content-Type': 'image/jpeg' },
-      body: stampedBuf,
-      json: false
-    });
-
-    const postResp = await this.helpers.httpRequest({
-      method: 'POST',
-      url: 'https://api.linkedin.com/rest/posts',
-      headers: liHeaders,
-      body: {
-        author: claim.linkedin_person_urn,
-        commentary: liCaption,
-        visibility: 'PUBLIC',
-        distribution: { feedDistribution: 'MAIN_FEED', targetEntities: [], thirdPartyDistributionChannels: [] },
-        content: { media: { id: imageUrn } },
-        lifecycleState: 'PUBLISHED',
-        isReshareDisabledByAuthor: false
-      },
-      returnFullResponse: true,
-      json: true
-    });
-    const postUrn = postResp?.headers?.['x-restli-id'] || postResp?.headers?.['X-RestLi-Id'] || 'published';
-    results.linkedin_post_id = String(postUrn);
-    results.linkedin_permalink = postUrn.startsWith('urn:') ? ('https://www.linkedin.com/feed/update/' + encodeURIComponent(postUrn)) : null;
-    successCount++;
-  } catch (err) {
-    errors.push('LinkedIn: ' + (err.message || err));
-  }
-}
-
-// 6. TIKTOK PHOTO DRAFT (MEDIA_UPLOAD -> Phone Inbox Notification)
-if (isLive && claim.tiktok_enabled && claim.tiktok_access_token) {
-  try {
-    const ttResp = await this.helpers.httpRequest({
-      method: 'POST',
-      url: 'https://open.tiktokapis.com/v2/post/publish/content/init/',
-      headers: {
-        Authorization: 'Bearer ' + claim.tiktok_access_token,
-        'Content-Type': 'application/json; charset=UTF-8'
-      },
-      body: {
-        post_info: {
-          title: headline.slice(0, 90),
-          description: ttCaption
-        },
-        source_info: {
-          source: 'PULL_FROM_URL',
-          photo_cover_index: 0,
-          photo_images: [
-            ($env.NEWSROOM_PUBLIC_URL
-              ? String($env.NEWSROOM_PUBLIC_URL).replace(/\\/+$/, '') + '/tiktok-media/ed_' + edPad + '.jpg'
-              : finalCardUrl)
-          ]
-        },
-        post_mode: 'MEDIA_UPLOAD',
-        media_type: 'PHOTO'
-      },
-      json: true
-    });
-    if (ttResp?.error?.code && ttResp.error.code !== 'ok') {
-      throw new Error(ttResp.error.message || ttResp.error.code);
-    }
-    results.tiktok_publish_id = String(ttResp?.data?.publish_id || 'inbox');
-    results.tiktok_status = 'inbox_draft';
-    successCount++;
-  } catch (err) {
-    errors.push('TikTok Draft: ' + (err.message || err));
-  }
-}
-
-// 7. Commit Publish OR Roll Back Edition Number on Total Failure
 if (!isLive || successCount > 0) {
   await sbRest(this.helpers, 'rpc/mark_post_published_v2', {
-    method: 'POST',
+    method: 'POST', prefer: null,
     body: {
-      p_draft_id: d.id,
-      p_card_image_url: finalCardUrl,
-      p_ig_container_id: results.ig_container_id,
-      p_ig_media_id: results.ig_media_id,
-      p_ig_permalink: results.ig_permalink,
-      p_ig_story_id: results.ig_story_id,
-      p_fb_post_id: results.fb_post_id,
-      p_fb_permalink: results.fb_permalink,
-      p_fb_story_id: results.fb_story_id,
-      p_threads_post_id: results.threads_post_id,
-      p_threads_permalink: results.threads_permalink,
-      p_linkedin_post_id: results.linkedin_post_id,
-      p_linkedin_permalink: results.linkedin_permalink,
-      p_tiktok_publish_id: results.tiktok_publish_id,
-      p_tiktok_status: results.tiktok_status,
-      p_publish_error: errors.length ? errors.join(' | ') : null
-    },
-    prefer: null
+      p_draft_id: d.id, p_card_image_url: finalCardUrl,
+      p_ig_container_id: results.ig_container_id, p_ig_media_id: results.ig_media_id, p_ig_permalink: results.ig_permalink, p_ig_story_id: results.ig_story_id,
+      p_fb_post_id: results.fb_post_id, p_fb_permalink: results.fb_permalink, p_fb_story_id: results.fb_story_id,
+      p_threads_post_id: results.threads_post_id, p_threads_permalink: results.threads_permalink,
+      p_linkedin_post_id: results.linkedin_post_id, p_linkedin_permalink: results.linkedin_permalink,
+      p_tiktok_publish_id: results.tiktok_publish_id, p_tiktok_status: results.tiktok_status,
+      p_publish_error: Object.keys(platErrors).length ? Object.entries(platErrors).map(([k, v]) => k + ': ' + v).join(' | ') : null,
+      p_platform_errors: platErrors
+    }
   });
-  return [{ json: { ok: true, edition: edPad, successCount, results, warnings: errors } }];
+  await logNotif(this.helpers, {
+    level: Object.keys(platErrors).length ? 'warning' : 'success',
+    source: 'omni_publisher',
+    title: 'Published ed. #' + edPad + ' (' + successCount + ' platforms OK' + (Object.keys(platErrors).length ? ', ' + Object.keys(platErrors).length + ' failed' : '') + ')',
+    details: errSummary || ('Headline: ' + headline + '\\nCard: ' + finalCardUrl),
+    draftId: d.id
+  });
+  return [{ json: { ok: true, edition: edPad, successCount, platErrors } }];
 }
 
-await sbRest(this.helpers, 'rpc/mark_post_publish_failed', {
-  method: 'POST',
-  body: { p_draft_id: d.id, p_error: errors.join(' | ') || 'All targets failed' },
-  prefer: null
-});
-return [{ json: { ok: false, rolled_back: true, errors } }];
+await sbRest(this.helpers, 'rpc/mark_post_publish_failed', { method: 'POST', body: { p_draft_id: d.id, p_error: errSummary || 'All targets failed' }, prefer: null });
+await logNotif(this.helpers, { level: 'error', source: 'omni_publisher', title: 'Publish failed on all platforms (edition rolled back)', details: errSummary, draftId: d.id });
+return [{ json: { ok: false, rolled_back: true, platErrors } }];
 `;
 
-const wf03 = makeWorkflow({
-  id: 'tortugaV2OmniPublisher',
-  name: '03_TorTuga_v2_Omni_Publisher',
+const wf03 = makeWf({
+  id: 'tortugaV2OmniPublisher', name: '03_TorTuga_v2_Omni_Publisher',
   nodes: [
-    {
-      id: 'sched-03', name: 'Schedule: Every 1 Minute', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2,
-      position: [180, 260],
-      parameters: { rule: { interval: [{ field: 'minutes', minutesInterval: 1 }] } }
-    },
-    {
-      id: 'code-03', name: 'Code: Stamp & Omni-Publish', type: 'n8n-nodes-base.code', typeVersion: 2,
-      position: [500, 260],
-      parameters: { mode: 'runOnceForAllItems', jsCode: wf03Code }
-    }
+    { id: 's3', name: 'Schedule: Every 1 Minute', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2, position: [180, 260], parameters: { rule: { interval: [{ field: 'minutes', minutesInterval: 1 }] } } },
+    { id: 'c3', name: 'Code: Stamp & Omni-Publish', type: 'n8n-nodes-base.code', typeVersion: 2, position: [500, 260], parameters: { mode: 'runOnceForAllItems', jsCode: wf03Code } }
   ],
-  connections: {
-    'Schedule: Every 1 Minute': { main: [[{ node: 'Code: Stamp & Omni-Publish', type: 'main', index: 0 }]] }
-  }
+  connections: { 'Schedule: Every 1 Minute': { main: [[{ node: 'Code: Stamp & Omni-Publish', type: 'main', index: 0 }]] } }
 });
 
 // ============================================================================
-// WORKFLOW 04: SOCIAL TOKEN GUARD (Meta Health + Threads 60d + TikTok OAuth Refresh)
+// WORKFLOW 04: SOCIAL TOKEN GUARD
 // ============================================================================
 const wf04Code = `
-${SHARED_LIB}
-
+${SHARED}
 const [state] = await sbRest(this.helpers, 'system_state?id=eq.1&select=*');
-if (!state) return [{ json: { ok: false, error: 'Missing system_state' } }];
+if (!state) return [{ json: { ok: false } }];
+const patch = {}, issues = [];
 
-const report = {};
-const patch = {};
-
-// 1. Meta System User health check
 if (state.meta_system_user_token) {
-  try {
-    const me = await this.helpers.httpRequest({
-      method: 'GET',
-      url: 'https://graph.facebook.com/v25.0/me?fields=id,name',
-      headers: { Authorization: 'Bearer ' + state.meta_system_user_token },
-      json: true
-    });
-    report.meta = { ok: true, id: me.id };
-  } catch (e) {
-    report.meta = { ok: false, error: e.message };
-  }
+  try { await this.helpers.httpRequest({ method: 'GET', url: 'https://graph.facebook.com/v25.0/me?fields=id', headers: { Authorization: 'Bearer ' + state.meta_system_user_token }, json: true }); }
+  catch (e) { issues.push('Meta: ' + errMsg(e)); }
 }
-
-// 2. Refresh 60-day Threads long-lived token
 if (state.threads_access_token) {
   try {
-    const tr = await this.helpers.httpRequest({
-      method: 'GET',
-      url: 'https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=' + encodeURIComponent(state.threads_access_token),
-      json: true
-    });
-    if (tr?.access_token) {
-      patch.threads_access_token = tr.access_token;
-      report.threads = { ok: true, refreshed: true };
-    }
-  } catch (e) {
-    report.threads = { ok: false, error: e.message };
-  }
+    const tr = await this.helpers.httpRequest({ method: 'GET', url: 'https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=' + encodeURIComponent(state.threads_access_token), json: true });
+    if (tr?.access_token) patch.threads_access_token = tr.access_token;
+  } catch (e) { issues.push('Threads refresh: ' + errMsg(e)); }
 }
-
-// 3. Refresh TikTok OAuth Access Token (24h access token -> 365d refresh token)
 if (state.tiktok_enabled && state.tiktok_refresh_token && $env.TIKTOK_CLIENT_KEY && $env.TIKTOK_CLIENT_SECRET) {
   try {
-    const formBody = new URLSearchParams({
-      client_key: $env.TIKTOK_CLIENT_KEY,
-      client_secret: $env.TIKTOK_CLIENT_SECRET,
-      grant_type: 'refresh_token',
-      refresh_token: state.tiktok_refresh_token
-    }).toString();
     const tt = await this.helpers.httpRequest({
-      method: 'POST',
-      url: 'https://open.tiktokapis.com/v2/oauth/token/',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: formBody,
-      json: true
+      method: 'POST', url: 'https://open.tiktokapis.com/v2/oauth/token/', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_key: $env.TIKTOK_CLIENT_KEY, client_secret: $env.TIKTOK_CLIENT_SECRET, grant_type: 'refresh_token', refresh_token: state.tiktok_refresh_token }).toString(), json: true
     });
-    if (tt?.access_token) {
-      patch.tiktok_access_token = tt.access_token;
-      if (tt.refresh_token) patch.tiktok_refresh_token = tt.refresh_token;
-      patch.tiktok_token_expires_at = new Date(Date.now() + Number(tt.expires_in || 86400) * 1000).toISOString();
-      report.tiktok = { ok: true, refreshed: true };
-    }
-  } catch (e) {
-    report.tiktok = { ok: false, error: e.message };
-  }
+    if (tt?.access_token) { patch.tiktok_access_token = tt.access_token; if (tt.refresh_token) patch.tiktok_refresh_token = tt.refresh_token; }
+  } catch (e) { issues.push('TikTok refresh: ' + errMsg(e)); }
 }
-
-if (Object.keys(patch).length > 0) {
-  await sbRest(this.helpers, 'system_state?id=eq.1', { method: 'PATCH', body: patch });
-}
-
-return [{ json: { ok: true, checked_at: new Date().toISOString(), report } }];
+if (Object.keys(patch).length) await sbRest(this.helpers, 'system_state?id=eq.1', { method: 'PATCH', body: patch });
+if (issues.length) await logNotif(this.helpers, { level: 'warning', source: 'token_guard', title: 'Social token check reported ' + issues.length + ' issue(s)', details: issues.join('\\n') });
+return [{ json: { ok: true, issues } }];
 `;
 
-const wf04 = makeWorkflow({
-  id: 'tortugaV2TokenGuard',
-  name: '04_TorTuga_v2_Social_Token_Guard',
+const wf04 = makeWf({
+  id: 'tortugaV2TokenGuard', name: '04_TorTuga_v2_Social_Token_Guard',
   nodes: [
-    {
-      id: 'sched-04', name: 'Schedule: Every 12 Hours', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2,
-      position: [180, 260],
-      parameters: { rule: { interval: [{ field: 'hours', hoursInterval: 12 }] } }
-    },
-    {
-      id: 'code-04', name: 'Code: Verify & Refresh Social Tokens', type: 'n8n-nodes-base.code', typeVersion: 2,
-      position: [500, 260],
-      parameters: { mode: 'runOnceForAllItems', jsCode: wf04Code }
-    }
+    { id: 's4', name: 'Schedule: Every 12 Hours', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2, position: [180, 260], parameters: { rule: { interval: [{ field: 'hours', hoursInterval: 12 }] } } },
+    { id: 'c4', name: 'Code: Verify & Refresh Social Tokens', type: 'n8n-nodes-base.code', typeVersion: 2, position: [500, 260], parameters: { mode: 'runOnceForAllItems', jsCode: wf04Code } }
   ],
-  connections: {
-    'Schedule: Every 12 Hours': { main: [[{ node: 'Code: Verify & Refresh Social Tokens', type: 'main', index: 0 }]] }
-  }
+  connections: { 'Schedule: Every 12 Hours': { main: [[{ node: 'Code: Verify & Refresh Social Tokens', type: 'main', index: 0 }]] } }
 });
 
 // ============================================================================
-// WORKFLOW 05: PHASE 4 INTELLIGENCE LOOP (Metrics Harvester + Sunday Reflexion)
+// WORKFLOW 05: PHASE 4 INTELLIGENCE LOOP (Metrics Sync + Sunday Reflexion)
 // ============================================================================
-const wf05HarvestCode = `
-${SHARED_LIB}
+const wf05Harvest = `
+${SHARED}
+const inc = $input.first()?.json || {};
+const jobId = (inc.body || inc).job_id || null;
+try {
+  if (inc.headers) assertAuth(inc.headers);
+  await setJob(this.helpers, jobId, 0, 'Pulling Insights from Meta & Threads...');
+  const [state] = await sbRest(this.helpers, 'system_state?id=eq.1&select=*');
+  const fbApi = 'https://graph.facebook.com/v25.0';
+  const metaTok = state.meta_system_user_token || state.ig_access_token;
+  const recentPub = await sbRest(this.helpers, 'drafts?approval_status=eq.published&ig_media_id=not.is.null&order=published_at.desc&limit=25&select=id,ig_media_id,published_at');
+  let updated = 0, sumReach = 0, sumViews = 0, sumShares = 0, sumSaves = 0;
 
-const incoming = $input.first()?.json || {};
-if (incoming.headers) assertWebhookAuth(incoming.headers);
-
-const [state] = await sbRest(this.helpers, 'system_state?id=eq.1&select=*');
-if (!state) return [{ json: { ok: false, error: 'Missing system_state' } }];
-
-const fbApi = 'https://graph.facebook.com/v25.0';
-const metaToken = state.meta_system_user_token || state.ig_access_token;
-const fbToken = state.fb_page_access_token;
-
-// 1. Harvest 24h / 72h / 7d Instagram Post Insights (2026 metrics: views, reach, shares, saved, likes, comments)
-const recentPub = await sbRest(
-  this.helpers,
-  'drafts?approval_status=eq.published&ig_media_id=not.is.null&order=published_at.desc&limit=25&select=id,ig_media_id,published_at'
-);
-
-let updatedPosts = 0;
-let sumReach = 0, sumViews = 0, sumShares = 0, sumSaves = 0;
-
-if (metaToken && Array.isArray(recentPub)) {
-  for (const p of recentPub) {
-    const ageHours = (Date.now() - new Date(p.published_at).getTime()) / 3600000;
-    const windowTag = ageHours >= 150 ? '7d' : ageHours >= 60 ? '72h' : '24h';
+  if (metaTok && Array.isArray(recentPub)) {
+    for (const p of recentPub) {
+      const age = (Date.now() - new Date(p.published_at).getTime()) / 3600000;
+      const win = age >= 150 ? '7d' : age >= 60 ? '72h' : '24h';
+      try {
+        const ins = await this.helpers.httpRequest({ method: 'GET', url: fbApi + '/' + p.ig_media_id + '/insights?metric=views,reach,shares,saved,likes,comments', headers: { Authorization: 'Bearer ' + metaTok }, json: true });
+        const m = {}; for (const x of (ins?.data || [])) m[x.name] = Number(x?.values?.[0]?.value || 0);
+        const reach = Math.max(m.reach || 0, 1);
+        const vir = Number((((5 * (m.shares || 0)) + (3 * (m.saved || 0)) + (2 * (m.comments || 0)) + (m.likes || 0)) / reach * 100).toFixed(2));
+        sumReach += (m.reach || 0); sumViews += (m.views || 0); sumShares += (m.shares || 0); sumSaves += (m.saved || 0);
+        await sbRest(this.helpers, 'metrics', { method: 'POST', body: { draft_id: p.id, platform: 'instagram', snapshot_window: win, views: m.views || 0, reach: m.reach || 0, shares: m.shares || 0, saves: m.saved || 0, comments: m.comments || 0, likes: m.likes || 0, virality_score: vir } });
+        await sbRest(this.helpers, 'drafts?id=eq.' + p.id, { method: 'PATCH', body: { virality_score: vir } });
+        updated++;
+      } catch (_e) {}
+    }
+  }
+  if (metaTok && state.ig_user_id) {
     try {
-      const ins = await this.helpers.httpRequest({
-        method: 'GET',
-        url: fbApi + '/' + p.ig_media_id + '/insights?metric=views,reach,shares,saved,likes,comments',
-        headers: { Authorization: 'Bearer ' + metaToken },
-        json: true
-      });
-      const map = {};
-      for (const m of (ins?.data || [])) {
-        map[m.name] = Number(m?.values?.[0]?.value || 0);
-      }
-      const reach = Math.max(map.reach || 0, 1);
-      const views = map.views || 0;
-      const shares = map.shares || 0;
-      const saves = map.saved || 0;
-      const comments = map.comments || 0;
-      const likes = map.likes || 0;
-      const virality = Number((((5 * shares) + (3 * saves) + (2 * comments) + likes) / reach * 100).toFixed(2));
-
-      sumReach += (map.reach || 0);
-      sumViews += views;
-      sumShares += shares;
-      sumSaves += saves;
-
-      await sbRest(this.helpers, 'metrics', {
-        method: 'POST',
-        body: {
-          draft_id: p.id,
-          platform: 'instagram',
-          snapshot_window: windowTag,
-          views, reach: map.reach || 0, shares, saves, comments, likes,
-          virality_score: virality
-        }
-      });
-      await sbRest(this.helpers, 'drafts?id=eq.' + p.id, {
-        method: 'PATCH',
-        body: { virality_score: virality }
-      });
-      updatedPosts++;
+      const a = await this.helpers.httpRequest({ method: 'GET', url: fbApi + '/' + state.ig_user_id + '?fields=followers_count,media_count', headers: { Authorization: 'Bearer ' + metaTok }, json: true });
+      await sbRest(this.helpers, 'account_metrics', { method: 'POST', body: { platform: 'instagram', followers: Number(a.followers_count || 0), posts_count: Number(a.media_count || 0), reach_30d: sumReach, views_30d: sumViews, shares_30d: sumShares, saves_30d: sumSaves } });
     } catch (_e) {}
   }
-}
-
-// 2. Capture Account-Level Followers & 30d KPIs for Control Webapp
-if (metaToken && state.ig_user_id) {
-  try {
-    const igAcc = await this.helpers.httpRequest({
-      method: 'GET',
-      url: fbApi + '/' + state.ig_user_id + '?fields=followers_count,media_count',
-      headers: { Authorization: 'Bearer ' + metaToken },
-      json: true
-    });
-    await sbRest(this.helpers, 'account_metrics', {
-      method: 'POST',
-      body: {
-        platform: 'instagram',
-        followers: Number(igAcc.followers_count || 0),
-        posts_count: Number(igAcc.media_count || 0),
-        reach_30d: sumReach,
-        views_30d: sumViews,
-        shares_30d: sumShares,
-        saves_30d: sumSaves
-      }
-    });
-  } catch (_e) {}
-}
-
-if (fbToken && state.fb_page_id) {
-  try {
-    const fbAcc = await this.helpers.httpRequest({
-      method: 'GET',
-      url: fbApi + '/' + state.fb_page_id + '?fields=followers_count,fan_count',
-      headers: { Authorization: 'Bearer ' + fbToken },
-      json: true
-    });
-    await sbRest(this.helpers, 'account_metrics', {
-      method: 'POST',
-      body: {
-        platform: 'facebook',
-        followers: Number(fbAcc.followers_count || fbAcc.fan_count || 0)
-      }
-    });
-  } catch (_e) {}
-}
-
-if (state.threads_access_token && state.threads_user_id) {
-  try {
-    const thIns = await this.helpers.httpRequest({
-      method: 'GET',
-      url: 'https://graph.threads.net/v1.0/' + state.threads_user_id + '/threads_insights?metric=views,followers_count',
-      headers: { Authorization: 'Bearer ' + state.threads_access_token },
-      json: true
-    });
-    const tMap = {};
-    for (const m of (thIns?.data || [])) {
-      tMap[m.name] = Number(m?.total_value?.value || m?.values?.[0]?.value || 0);
-    }
-    await sbRest(this.helpers, 'account_metrics', {
-      method: 'POST',
-      body: {
-        platform: 'threads',
-        followers: tMap.followers_count || 0,
-        views_30d: tMap.views || 0
-      }
-    });
-  } catch (_e) {}
-}
-
-return [{ json: { ok: true, updated_posts: updatedPosts } }];
-`;
-
-const wf05ReflexionCode = `
-${SHARED_LIB}
-
-const incoming = $input.first()?.json || {};
-if (incoming.headers) assertWebhookAuth(incoming.headers);
-
-const [playbooks, drafts] = await Promise.all([
-  sbRest(this.helpers, 'editorial_playbook?is_active=eq.true&order=version.desc&limit=1'),
-  sbRest(this.helpers, 'drafts?order=created_at.desc&limit=40&select=edition_number,category,comedy_device,language_variant,ai_headline,edited_headline,edited_headline_diff,approval_status,rejection_reason,virality_score')
-]);
-
-const currentRules = playbooks?.[0]?.rules_markdown || 'Sátira lusófona deadpan.';
-const hits = (drafts || []).filter(d => d.approval_status === 'published').sort((a, b) => (b.virality_score || 0) - (a.virality_score || 0)).slice(0, 5);
-const rejected = (drafts || []).filter(d => d.approval_status === 'rejected').slice(0, 8);
-const edits = (drafts || []).filter(d => d.edited_headline_diff).slice(0, 8);
-
-const reflexRaw = await orChat(this.helpers, {
-  model: MODEL_COMEDY,
-  temperature: 0.4,
-  maxTokens: 2000,
-  system: 'És o Diretor Editorial de "A TorTuga Demente". Analisa o desempenho semanal e propõe melhorias concretas (2 a 3 ajustes cirúrgicos) ao Playbook mantendo regra 80/20 (80% formatos provados, 20% exploração). Devolve APENAS JSON válido.',
-  user: \`PLAYBOOK ATUAL:
-\${currentRules}
-
-TOP HITS RECENTES:
-\${JSON.stringify(hits)}
-
-RASCUNHOS REJEITADOS:
-\${JSON.stringify(rejected)}
-
-EDIÇÕES MANUAIS DO EDITOR (antes -> depois):
-\${JSON.stringify(edits)}
-
-Devolve JSON:
-{"summary":"resumo em inglês (3-4 frases) para o painel de controlo explicando o que mudou e porquê","proposed_rules_markdown":"o playbook completo atualizado em português pronto a ativar"}\`
-});
-
-const proposal = parseJsonLoose(reflexRaw);
-const [saved] = await sbRest(this.helpers, 'playbook_proposals', {
-  method: 'POST',
-  body: {
-    summary: proposal.summary || 'Weekly Reflexion playbook update proposal.',
-    proposed_rules_markdown: proposal.proposed_rules_markdown || currentRules,
-    metrics_snapshot: { hits_count: hits.length, rejected_count: rejected.length, edits_count: edits.length },
-    status: 'pending'
+  if (state.fb_page_access_token && state.fb_page_id) {
+    try {
+      const a = await this.helpers.httpRequest({ method: 'GET', url: fbApi + '/' + state.fb_page_id + '?fields=followers_count,fan_count', headers: { Authorization: 'Bearer ' + state.fb_page_access_token }, json: true });
+      await sbRest(this.helpers, 'account_metrics', { method: 'POST', body: { platform: 'facebook', followers: Number(a.followers_count || a.fan_count || 0) } });
+    } catch (_e) {}
   }
-});
-
-return [{ json: { ok: true, proposal_id: saved.id } }];
+  if (state.threads_access_token && state.threads_user_id) {
+    try {
+      const ti = await this.helpers.httpRequest({ method: 'GET', url: 'https://graph.threads.net/v1.0/' + state.threads_user_id + '/threads_insights?metric=views,followers_count', headers: { Authorization: 'Bearer ' + state.threads_access_token }, json: true });
+      const tm = {}; for (const x of (ti?.data || [])) tm[x.name] = Number(x?.total_value?.value || x?.values?.[0]?.value || 0);
+      await sbRest(this.helpers, 'account_metrics', { method: 'POST', body: { platform: 'threads', followers: tm.followers_count || 0, views_30d: tm.views || 0 } });
+    } catch (_e) {}
+  }
+  await finishJob(this.helpers, jobId, 'Metrics synced (' + updated + ' posts updated)');
+  await logNotif(this.helpers, { level: 'success', source: 'metrics_sync', title: 'Account metrics synced (' + updated + ' posts)' });
+  return [{ json: { ok: true, updated } }];
+} catch (err) {
+  const m = errMsg(err);
+  await failJob(this.helpers, jobId, 0, 'Metrics sync failed', m);
+  await logNotif(this.helpers, { level: 'error', source: 'metrics_sync', title: 'Metrics sync failed', details: m });
+  return [{ json: { ok: false, error: m } }];
+}
 `;
 
-const wf05 = makeWorkflow({
-  id: 'tortugaV2IntelligenceLoop',
-  name: '05_TorTuga_v2_Intelligence_Loop',
+const wf05Reflex = `
+${SHARED}
+const inc = $input.first()?.json || {};
+const jobId = (inc.body || inc).job_id || null;
+try {
+  if (inc.headers) assertAuth(inc.headers);
+  await setJob(this.helpers, jobId, 0, 'Loading hits, execution flops & headline edits...');
+  const [pbs, drafts] = await Promise.all([
+    sbRest(this.helpers, 'editorial_playbook?is_active=eq.true&order=version.desc&limit=1'),
+    sbRest(this.helpers, 'drafts?order=created_at.desc&limit=40&select=edition_number,category,comedy_device,ai_headline,edited_headline,edited_headline_diff,approval_status,rejection_reason,virality_score,exclude_from_hof,exclude_from_hos')
+  ]);
+  const cur = pbs?.[0]?.rules_markdown || 'Sátira lusófona deadpan.';
+  const hits = (drafts || []).filter(d => d.approval_status === 'published' && !d.exclude_from_hof).sort((a, b) => (b.virality_score || 0) - (a.virality_score || 0)).slice(0, 5);
+  const flops = (drafts || []).filter(d => d.approval_status === 'rejected' && !d.exclude_from_hos && d.rejection_reason !== 'Tema Mau').slice(0, 8);
+  const edits = (drafts || []).filter(d => d.edited_headline_diff).slice(0, 8);
+
+  await setJob(this.helpers, jobId, 1, 'Drafting playbook upgrade proposal via OpenRouter...');
+  const prop = parseJson(await orChat(this.helpers, {
+    model: M_COMEDY, temperature: 0.4, maxTokens: 2000,
+    system: 'És o Diretor Editorial de "A TorTuga Demente". Analisa o desempenho (NOTA: nos flops, avalia a execução cómica e NUNCA penalizes o tema). Mantém a regra 80/20. Devolve APENAS JSON válido.',
+    user: 'PLAYBOOK ATUAL:\\n' + cur + '\\nHITS: ' + JSON.stringify(hits) + '\\nEXECUTION FLOPS: ' + JSON.stringify(flops) + '\\nEDITS: ' + JSON.stringify(edits) + '\\nJSON: {"summary":"3-4 sentences in English explaining what changed","proposed_rules_markdown":"full updated Portuguese playbook"}'
+  }));
+  const [saved] = await sbRest(this.helpers, 'playbook_proposals', {
+    method: 'POST', body: { summary: prop.summary || 'Weekly Reflexion proposal', proposed_rules_markdown: prop.proposed_rules_markdown || cur, status: 'pending' }
+  });
+  await finishJob(this.helpers, jobId, 'Reflexion proposal ready in Intelligence tab!');
+  await logNotif(this.helpers, { level: 'info', source: 'reflexion', title: 'New Sunday Reflexion playbook proposal ready' });
+  return [{ json: { ok: true, proposal_id: saved.id } }];
+} catch (err) {
+  const m = errMsg(err);
+  await failJob(this.helpers, jobId, 1, 'Reflexion failed', m);
+  await logNotif(this.helpers, { level: 'error', source: 'reflexion', title: 'Reflexion failed', details: m });
+  return [{ json: { ok: false, error: m } }];
+}
+`;
+
+const wf05 = makeWf({
+  id: 'tortugaV2IntelligenceLoop', name: '05_TorTuga_v2_Intelligence_Loop',
   nodes: [
-    {
-      id: 'sched-harvest', name: 'Schedule: Daily 04:00 Lisbon Metrics', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2,
-      position: [180, 140],
-      parameters: { rule: { interval: [{ field: 'cronExpression', expression: '0 4 * * *' }] } }
-    },
-    {
-      id: 'wh-harvest', name: 'Webhook: /harvest-metrics', type: 'n8n-nodes-base.webhook', typeVersion: 2,
-      position: [180, 300], webhookId: 'tortuga-harvest-metrics',
-      parameters: { httpMethod: 'POST', path: 'tortuga/harvest-metrics', responseMode: 'onReceived', options: {} }
-    },
-    {
-      id: 'code-harvest', name: 'Code: Harvest 24h/72h/7d Insights', type: 'n8n-nodes-base.code', typeVersion: 2,
-      position: [520, 220], parameters: { mode: 'runOnceForAllItems', jsCode: wf05HarvestCode }
-    },
-    {
-      id: 'sched-reflex', name: 'Schedule: Sunday 22:00 Lisbon Reflexion', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2,
-      position: [180, 500],
-      parameters: { rule: { interval: [{ field: 'cronExpression', expression: '0 22 * * 0' }] } }
-    },
-    {
-      id: 'wh-reflex', name: 'Webhook: /run-reflexion', type: 'n8n-nodes-base.webhook', typeVersion: 2,
-      position: [180, 660], webhookId: 'tortuga-run-reflexion',
-      parameters: { httpMethod: 'POST', path: 'tortuga/run-reflexion', responseMode: 'onReceived', options: {} }
-    },
-    {
-      id: 'code-reflex', name: 'Code: Sunday Night Reflexion', type: 'n8n-nodes-base.code', typeVersion: 2,
-      position: [520, 580], parameters: { mode: 'runOnceForAllItems', jsCode: wf05ReflexionCode }
-    }
+    { id: 's5a', name: 'Schedule: Daily 04:00 Lisbon Metrics', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2, position: [160, 120], parameters: { rule: { interval: [{ field: 'cronExpression', expression: '0 4 * * *' }] } } },
+    { id: 'w5a', name: 'Webhook: /harvest-metrics', type: 'n8n-nodes-base.webhook', typeVersion: 2, position: [160, 280], webhookId: 'tortuga-harvest-metrics', parameters: { httpMethod: 'POST', path: 'tortuga/harvest-metrics', responseMode: 'onReceived', options: {} } },
+    { id: 'c5a', name: 'Code: Harvest Insights', type: 'n8n-nodes-base.code', typeVersion: 2, position: [480, 200], parameters: { mode: 'runOnceForAllItems', jsCode: wf05Harvest } },
+    { id: 's5b', name: 'Schedule: Sunday 22:00 Lisbon Reflexion', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2, position: [160, 480], parameters: { rule: { interval: [{ field: 'cronExpression', expression: '0 22 * * 0' }] } } },
+    { id: 'w5b', name: 'Webhook: /run-reflexion', type: 'n8n-nodes-base.webhook', typeVersion: 2, position: [160, 640], webhookId: 'tortuga-run-reflexion', parameters: { httpMethod: 'POST', path: 'tortuga/run-reflexion', responseMode: 'onReceived', options: {} } },
+    { id: 'c5b', name: 'Code: Sunday Reflexion', type: 'n8n-nodes-base.code', typeVersion: 2, position: [480, 560], parameters: { mode: 'runOnceForAllItems', jsCode: wf05Reflex } }
   ],
   connections: {
-    'Schedule: Daily 04:00 Lisbon Metrics': { main: [[{ node: 'Code: Harvest 24h/72h/7d Insights', type: 'main', index: 0 }]] },
-    'Webhook: /harvest-metrics': { main: [[{ node: 'Code: Harvest 24h/72h/7d Insights', type: 'main', index: 0 }]] },
-    'Schedule: Sunday 22:00 Lisbon Reflexion': { main: [[{ node: 'Code: Sunday Night Reflexion', type: 'main', index: 0 }]] },
-    'Webhook: /run-reflexion': { main: [[{ node: 'Code: Sunday Night Reflexion', type: 'main', index: 0 }]] }
+    'Schedule: Daily 04:00 Lisbon Metrics': { main: [[{ node: 'Code: Harvest Insights', type: 'main', index: 0 }]] },
+    'Webhook: /harvest-metrics': { main: [[{ node: 'Code: Harvest Insights', type: 'main', index: 0 }]] },
+    'Schedule: Sunday 22:00 Lisbon Reflexion': { main: [[{ node: 'Code: Sunday Reflexion', type: 'main', index: 0 }]] },
+    'Webhook: /run-reflexion': { main: [[{ node: 'Code: Sunday Reflexion', type: 'main', index: 0 }]] }
   }
 });
 
-// Write all 5 clean v2 workflow JSONs
-const OUTPUTS = [
+for (const [f, wf] of [
   ['01_visual_factory.json', wf01],
   ['02_newsroom_api.json', wf02],
   ['03_omni_publisher.json', wf03],
   ['04_token_guard.json', wf04],
   ['05_intelligence_loop.json', wf05]
-];
-
-for (const [filename, wf] of OUTPUTS) {
-  const dest = path.join(WORKFLOWS_DIR, filename);
-  fs.writeFileSync(dest, JSON.stringify(wf, null, 2) + '\n', 'utf8');
-  console.log(`Generated workflows/${filename} (${wf.nodes.length} nodes, id=${wf.id})`);
+]) {
+  fs.writeFileSync(path.join(WORKFLOWS_DIR, f), JSON.stringify(wf, null, 2) + '\n', 'utf8');
+  console.log('Generated workflows/' + f + ' (' + wf.nodes.length + ' nodes)');
 }

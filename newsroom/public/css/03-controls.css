@@ -1,0 +1,112 @@
+/* ************************************************************************** */
+/*                                                                            */
+/*                                                   ▒▓              ▓▒       */
+/*   03-controls.css                                ▒▒ ▓▓▓        ▓▓▓ ▒▒      */
+/*                                                  ▒▒▒░░▒▒░▓░░▓░▒▒░░▒▒▒      */
+/*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
+/*                                                   ███████░░░░███████       */
+/*   Created: 2026/12/13 12:16:25 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
+/*   Updated: 2026/12/13 12:17:29 by Mapache            ▒ ░██  ██░ ▒          */
+/*                                                         ██████             */
+/*                                                                            */
+/* ************************************************************************** */
+
+/* Buttons */
+.btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--surface-2);
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  padding: 7px 12px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-weight: 700;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  text-decoration: none;
+}
+.btn:hover:not(:disabled) { transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--mint); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-mint { background: var(--mint); color: #09090B; border-color: #09090B; box-shadow: 3px 3px 0 var(--ink); }
+.btn-danger { background: var(--danger); color: var(--ink); border-color: var(--ink); }
+.btn-warn { background: var(--warn); color: #09090B; border-color: #09090B; }
+.btn-cyan { background: var(--cyan); color: #09090B; border-color: #09090B; }
+.btn-purple { background: var(--purple); color: var(--ink); border-color: var(--ink); }
+.btn-sm { padding: 5px 9px; font-size: 0.7rem; }
+
+/* Hover Tooltips */
+[data-tip] { position: relative; }
+[data-tip]:hover::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #09090B;
+  color: var(--ink);
+  border: 2px solid var(--mint);
+  padding: 6px 9px;
+  font-family: 'IBM Plex Sans', sans-serif;
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: normal;
+  width: max-content;
+  max-width: 240px;
+  z-index: 80;
+  pointer-events: none;
+  box-shadow: 3px 3px 0 #000;
+}
+
+/* Kill-Switch */
+.kill-btn.active { background: #0c2b1c; border-color: var(--mint); color: var(--mint); }
+.kill-btn.paused { background: var(--danger); border-color: var(--ink); color: var(--ink); animation: pulse-red 1.8s infinite; }
+
+@keyframes pulse-red {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 0, 76, 0.7); }
+  50% { box-shadow: 0 0 0 6px rgba(255, 0, 76, 0); }
+}
+
+/* Badges & Pills */
+.pill-count { display: inline-block; background: #09090B; color: var(--mint); padding: 1px 6px; margin-left: 5px; font-size: 0.68rem; }
+.pill-count.err { background: var(--danger); color: var(--ink); }
+.cat-pill { background: var(--cat-color, var(--mint)); color: var(--cat-ink, #09090B); padding: 2px 8px; text-transform: uppercase; }
+.status-badge { border: 1px solid var(--border); padding: 2px 7px; text-transform: uppercase; font-size: 0.68rem; }
+.status-published { border-color: var(--mint); color: var(--mint); }
+.status-queued { border-color: var(--cyan); color: var(--cyan); }
+.status-publishing, .status-warn { border-color: var(--warn); color: var(--warn); }
+.status-failed, .status-rejected { border-color: var(--danger); color: var(--danger); }
+
+/* Forms & Char Counters */
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.field label {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.73rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--mint);
+  letter-spacing: 0.05em;
+}
+.char-counter { font-family: 'IBM Plex Mono', monospace; font-size: 0.7rem; color: var(--muted); }
+.char-counter.near { color: var(--warn); }
+.char-counter.at-max { color: var(--danger); font-weight: 700; }
+
+input[type="text"], input[type="url"], input[type="email"], input[type="password"], input[type="datetime-local"], select, textarea {
+  width: 100%;
+  background: var(--bg);
+  color: var(--ink);
+  border: 2px solid var(--border);
+  padding: 9px 11px;
+  font-family: inherit;
+  font-size: 0.9rem;
+  outline: none;
+}
+input:focus, select:focus, textarea:focus { border-color: var(--mint); }
+textarea { resize: vertical; min-height: 86px; }

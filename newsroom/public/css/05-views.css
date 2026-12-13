@@ -1,0 +1,124 @@
+/* ************************************************************************** */
+/*                                                                            */
+/*                                                   ▒▓              ▓▒       */
+/*   05-views.css                                   ▒▒ ▓▓▓        ▓▓▓ ▒▒      */
+/*                                                  ▒▒▒░░▒▒░▓░░▓░▒▒░░▒▒▒      */
+/*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
+/*                                                   ███████░░░░███████       */
+/*   Created: 2026/12/13 12:17:41 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
+/*   Updated: 2026/12/13 12:17:48 by Mapache            ▒ ░██  ██░ ▒          */
+/*                                                         ██████             */
+/*                                                                            */
+/* ************************************************************************** */
+
+/* Queue Split-Screen & Website Preview */
+.queue-split { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 440px); gap: 22px; align-items: start; }
+.queue-preview-sticky { position: sticky; top: 82px; }
+.site-preview-card { background: var(--surface); border: 3px solid var(--ink); box-shadow: 7px 7px 0 var(--cat-color, var(--mint)); overflow: hidden; }
+.site-preview-strip {
+  height: 10px;
+  width: 100%;
+  background-color: var(--cat-color, var(--mint));
+  background-image: radial-gradient(#09090B 1.7px, transparent 1.7px);
+  background-size: 6px 6px;
+  border-bottom: 2px solid #09090B;
+}
+.site-preview-btn {
+  display: block;
+  width: 100%;
+  text-align: center;
+  background: var(--ink);
+  color: #09090B;
+  font-family: 'IBM Plex Mono', monospace;
+  font-weight: 700;
+  font-size: 0.78rem;
+  padding: 9px 12px;
+  border: 2px solid #09090B;
+  box-shadow: 3px 3px 0 var(--cat-color, var(--mint));
+  text-decoration: none;
+}
+
+.queue-list { display: flex; flex-direction: column; gap: 12px; }
+.queue-row { background: var(--surface); border: 2px solid var(--ink); padding: 12px 14px; display: grid; grid-template-columns: 64px 1fr; gap: 12px; align-items: start; }
+.queue-row.selected { border-color: var(--mint); box-shadow: 4px 4px 0 var(--mint); }
+.queue-thumb { width: 64px; height: 80px; object-fit: cover; border: 2px solid var(--ink); background: #000; }
+
+.platform-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.plink {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border: 1px solid var(--mint);
+  color: var(--mint);
+  text-decoration: none;
+  background: rgba(0, 255, 140, 0.06);
+}
+.plink-fail {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  background: rgba(255, 0, 76, 0.1);
+  cursor: pointer;
+}
+.plink-fail:hover { background: var(--danger); color: var(--ink); }
+
+/* Metrics Ring Charts & Linked Accounts */
+.rings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; margin-bottom: 24px; }
+.ring-card {
+  background: var(--surface);
+  border: 3px solid var(--ink);
+  box-shadow: 5px 5px 0 var(--ring-color, var(--mint));
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+.ring-svg { width: 118px; height: 118px; transform: rotate(-90deg); }
+.ring-wrap { position: relative; width: 118px; height: 118px; display: grid; place-items: center; }
+.ring-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; font-family: 'IBM Plex Mono', monospace; }
+.ring-pct { font-size: 1.15rem; font-weight: 700; color: var(--ink); }
+.ring-sub { font-size: 0.64rem; color: var(--muted); text-transform: uppercase; }
+.ring-title { font-family: 'IBM Plex Mono', monospace; font-weight: 700; font-size: 0.78rem; text-transform: uppercase; }
+.ring-detail { font-size: 0.76rem; color: var(--muted); }
+
+.accounts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.kpi-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.kpi-item { background: var(--bg); border: 1px solid var(--border); padding: 8px; }
+.kpi-val { font-family: 'IBM Plex Mono', monospace; font-weight: 700; font-size: 1.05rem; color: var(--ink); }
+.kpi-lbl { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; }
+
+/* Notifications Log */
+.notif-list { display: flex; flex-direction: column; gap: 10px; }
+.notif-item { background: var(--surface); border: 2px solid var(--border); border-left: 5px solid var(--mint); padding: 12px 14px; }
+.notif-item.level-error { border-left-color: var(--danger); }
+.notif-item.level-warning { border-left-color: var(--warn); }
+.notif-item.level-info { border-left-color: var(--cyan); }
+.notif-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.notif-details {
+  margin-top: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  padding: 10px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.74rem;
+  color: #FCA5A5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow: auto;
+}
+
+/* Hall of Fame / Hall of Shame Rows */
+.hof-item { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; background: var(--bg); padding: 8px 10px; border-left: 3px solid var(--mint); }
+.hof-item.hos { border-left-color: var(--danger); }
+
+@media (max-width: 980px) {
+  .queue-split { grid-template-columns: 1fr; }
+  .queue-preview-sticky { position: static; }
+}

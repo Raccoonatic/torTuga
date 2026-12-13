@@ -7,7 +7,7 @@
 #    By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█        #
 #                                                    ███████░░░░███████        #
 #    Created: 2026/12/09 15:24:15 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░       #
-#    Updated: 2026/12/12 18:40:55 by Mapache            ▒ ░██  ██░ ▒           #
+#    Updated: 2026/12/13 12:04:42 by Mapache            ▒ ░██  ██░ ▒           #
 #                                                          ██████              #
 #                                                                              #
 # **************************************************************************** #
@@ -62,6 +62,26 @@ if [[ -n "${ADMIN_EMAIL:-}" && -n "${SB_URL:-}" && -n "${SB_KEY:-}" ]]; then
     -d "$(jq -n --arg e "${ADMIN_EMAIL,,}" '{email:$e,role:"owner"}')" \
     >/dev/null
   echo -e "  ${LIME}✓ Owner allowlisted in admin_users${RSET}"
+fi
+
+# 3b. Auto-discover LinkedIn Person URN if token exists but URN/enabled flag was missed
+if [[ -n "${LINKEDIN_ACCESS_TOKEN:-}" && -z "${LINKEDIN_PERSON_URN:-}" ]]; then
+  echo -e "${CYAN}Auto-discovering LinkedIn Person URN from access token...${RSET}"
+  LI_ME=$(curl -sS "https://api.linkedin.com/v2/userinfo" -H "Authorization: Bearer ${LINKEDIN_ACCESS_TOKEN}" || true)
+  LI_SUB=$(echo "$LI_ME" | jq -r '.sub // empty' 2>/dev/null || true)
+  if [[ -n "$LI_SUB" ]]; then
+    export LINKEDIN_PERSON_URN="urn:li:person:${LI_SUB}"
+    export LINKEDIN_ENABLED="true"
+    grep -q '^LINKEDIN_PERSON_URN=' .env \
+      && sed -i "s|^LINKEDIN_PERSON_URN=.*|LINKEDIN_PERSON_URN=${LINKEDIN_PERSON_URN}|" .env \
+      || echo "LINKEDIN_PERSON_URN=${LINKEDIN_PERSON_URN}" >> .env
+    grep -q '^LINKEDIN_ENABLED=' .env \
+      && sed -i "s|^LINKEDIN_ENABLED=.*|LINKEDIN_ENABLED=true|" .env \
+      || echo "LINKEDIN_ENABLED=true" >> .env
+    echo -e "  ${LIME}✓ Discovered LinkedIn URN: ${LINKEDIN_PERSON_URN}${RSET}"
+  else
+    echo -e "  ${YELLOW}! LinkedIn /v2/userinfo failed (token may be missing openid/profile scope or expired): ${LI_ME}${RSET}"
+  fi
 fi
 
 # 4. Non-destructively seed system_state (id=1) with all configured social platforms
