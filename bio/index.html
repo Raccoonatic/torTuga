@@ -1114,7 +1114,7 @@
       }[m]));
     }
 
-    function resolveSourceLink(post) {
+	function resolveSourceLink(post) {
       const rawUrl = String(post.source_url || '').trim();
       const rawOutlet = String(post.source_outlet || '').trim();
       const hasHttp = /^https?:\/\//i.test(rawUrl);
@@ -1133,14 +1133,12 @@
         host = new URL(rawUrl).hostname.replace(/^www\./i, '').toLowerCase();
       } catch (_e) {}
 
-      // Direct or subdomain lookup against known news sites
       for (const [domain, displayName] of Object.entries(OUTLET_NAMES)) {
         if (host === domain || host.endsWith('.' + domain)) {
           return { name: displayName, href: rawUrl, internal: false };
         }
       }
 
-      // Clean fallback derived from the URL's own domain (skip redirect wrappers)
       if (host && !host.includes('feedburner')) {
         const parts = host.split('.');
         const base = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
@@ -1148,8 +1146,6 @@
         return { name: formatted, href: rawUrl, internal: false };
       }
 
-      // Clean fallback from stored source_outlet if meaningful
-      const badValues = new Set(['', 'desconhecido', 'unknown', 'manual prompt', 'original news']);
       if (!badValues.has(rawOutlet.toLowerCase())) {
         return { name: rawOutlet, href: rawUrl, internal: false };
       }
