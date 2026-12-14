@@ -215,7 +215,7 @@ function parseRss(xml, outlet, cat) {
   const blocks = s.match(/<item[\\s\\S]*?<\\/item>/gi) || s.match(/<entry[\\s\\S]*?<\\/entry>/gi) || [];
   for (const b of blocks.slice(0, 12)) {
     const pick = (tag) => {
-      const m = b.match(new RegExp('<' + tag + '[^>]*>([\\s\\S]*?)<\\/' + tag + '>', 'i'));
+      const m = b.match(new RegExp('<' + tag + '(?:\\\\s[^>]*)?>([\\\\s\\\\S]*?)<\\\\/' + tag + '>', 'i'));
       return m ? m[1].replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim() : '';
     };
     const title = pick('title');
@@ -349,9 +349,27 @@ try {
     { url: 'https://www.noticiasaominuto.com/rss/fama', outlet: 'Notícias ao Minuto', cat: 'Gente' },
     { url: 'https://www.noticiasaominuto.com/rss/cultura', outlet: 'Notícias ao Minuto', cat: 'Espetáculo' }
   ];
+  const feedStats = { ok: 0, failed: [], parsed: 0 };
   const buckets = await Promise.all(FEEDS.map(async f => {
-    try { return parseRss(await this.helpers.httpRequest({ method: 'GET', url: f.url, json: false, timeout: 12000 }), f.outlet, f.cat); }
-    catch (_e) { return []; }
+    try {
+      const xml = await this.helpers.httpRequest({
+        method: 'GET',
+        url: f.url,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; TorTugaNewsBot/2.1)',
+          Accept: 'application/rss+xml, application/xml, text/xml, */*'
+        },
+        json: false,
+        timeout: 12000
+      });
+      const items = parseRss(xml, f.outlet, f.cat);
+      if (items.length) feedStats.ok++;
+      feedStats.parsed += items.length;
+      return items;
+    } catch (e) {
+      feedStats.failed.push(f.outlet + ': ' + errMsg(e).slice(0, 80));
+      return [];
+    }
   }));
   let trends = [];
   try {
@@ -398,8 +416,15 @@ try {
   }
   pool = pool.slice(0, 36);
   if (!pool.length) {
-    await finishJob(this.helpers, jobId, 'No unseen RSS stories available');
-    return [{ json: { ok: true, created: 0 } }];
+    const diag = 'Feeds OK: ' + feedStats.ok + '/' + FEEDS.length + ', parsed items: ' + feedStats.parsed + ', seen DB URLs: ' + seenUrls.size + (feedStats.failed.length ? '\\nFailed feeds:\\n' + feedStats.failed.join('\\n') : '');
+    await finishJob(this.helpers, jobId, 'No unseen RSS stories (' + feedStats.ok + '/' + FEEDS.length + ' feeds, ' + feedStats.parsed + ' parsed)');
+    await logNotif(this.helpers, {
+      level: 'warning',
+      source: 'visual_factory',
+      title: 'Visual Factory found 0 unseen RSS stories (' + feedStats.ok + '/' + FEEDS.length + ' feeds)',
+      details: diag
+    });
+    return [{ json: { ok: true, created: 0, feedStats } }];
   }
 
   stageIdx = 1;
