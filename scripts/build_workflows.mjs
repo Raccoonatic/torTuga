@@ -324,12 +324,20 @@ ${SHARED}
 const inc = $input.first()?.json || {};
 const body = inc.body || inc;
 const jobId = body.job_id || null;
+const runSrc = inc.headers ? 'Manual' : 'Scheduled';
 let stageIdx = 0;
 try {
   if (inc.headers) assertAuth(inc.headers);
   const stRows = await sbRest(this.helpers, 'system_state?id=eq.1&select=*');
   if (stRows?.[0]?.is_paused) {
-    await finishJob(this.helpers, jobId, 'Skipped — Kill-Switch is active');
+    const pauseNote = stRows[0].paused_reason || 'Kill-Switch is active';
+    await finishJob(this.helpers, jobId, 'Skipped — ' + pauseNote);
+    await logNotif(this.helpers, {
+      level: 'warning',
+      source: 'visual_factory',
+      title: '[' + runSrc + '] Visual Factory skipped (Kill-Switch paused)',
+      details: 'Reason: ' + pauseNote + '\\nUnpause the Kill-Switch in the topbar to resume automatic 05:30 & 13:30 batches.'
+    });
     return [{ json: { ok: true, skipped: true } }];
   }
   const batchSize = Math.min(Math.max(Number($env.BATCH_SIZE || 2), 1), 4);
@@ -416,12 +424,12 @@ try {
   }
   pool = pool.slice(0, 36);
   if (!pool.length) {
-    const diag = 'Feeds OK: ' + feedStats.ok + '/' + FEEDS.length + ', parsed items: ' + feedStats.parsed + ', seen DB URLs: ' + seenUrls.size + (feedStats.failed.length ? '\\nFailed feeds:\\n' + feedStats.failed.join('\\n') : '');
+    const diag = 'Trigger: ' + runSrc + '\\nFeeds OK: ' + feedStats.ok + '/' + FEEDS.length + ', parsed items: ' + feedStats.parsed + ', seen DB URLs: ' + seenUrls.size + (feedStats.failed.length ? '\\nFailed feeds:\\n' + feedStats.failed.join('\\n') : '');
     await finishJob(this.helpers, jobId, 'No unseen RSS stories (' + feedStats.ok + '/' + FEEDS.length + ' feeds, ' + feedStats.parsed + ' parsed)');
     await logNotif(this.helpers, {
       level: 'warning',
       source: 'visual_factory',
-      title: 'Visual Factory found 0 unseen RSS stories (' + feedStats.ok + '/' + FEEDS.length + ' feeds)',
+      title: '[' + runSrc + '] Visual Factory found 0 unseen RSS stories (' + feedStats.ok + '/' + FEEDS.length + ' feeds)',
       details: diag
     });
     return [{ json: { ok: true, created: 0, feedStats } }];
@@ -507,13 +515,26 @@ try {
     created.push({ id: savedDraft.id, category: cat, headline, card_image_url: rendered.card_url });
   }
 
+  if (!created.length) {
+    const diag = 'Trigger: ' + runSrc + '\\nFeeds OK: ' + feedStats.ok + '/' + FEEDS.length + ' (' + pool.length + ' unseen candidates)\\nAllowed categories: ' + effCats.join(', ') + '\\nGate 1 selected: ' + JSON.stringify(g1.selected || []);
+    await finishJob(this.helpers, jobId, 'Gate 1 selected 0 drafts from ' + pool.length + ' stories');
+    await logNotif(this.helpers, {
+      level: 'warning',
+      source: 'visual_factory',
+      title: '[' + runSrc + '] Visual Factory generated 0 drafts (Gate 1 filtered all)',
+      details: diag
+    });
+    return [{ json: { ok: true, created: 0 } }];
+  }
+
+  const okDetails = 'Trigger: ' + runSrc + ' · Feeds OK: ' + feedStats.ok + '/' + FEEDS.length + ' (' + pool.length + ' unseen)\\n' + created.map(c => '• [' + c.category + '] ' + c.headline).join('\\n');
   await finishJob(this.helpers, jobId, 'Generated ' + created.length + ' fresh draft(s)!', created[0]?.id || null);
-  await logNotif(this.helpers, { level: 'success', source: 'visual_factory', title: 'Generated ' + created.length + ' new draft(s)', details: created.map(c => '[' + c.category + '] ' + c.headline).join('\\n') });
+  await logNotif(this.helpers, { level: 'success', source: 'visual_factory', title: '[' + runSrc + '] Generated ' + created.length + ' new draft(s)', details: okDetails, draftId: created[0]?.id || null });
   return [{ json: { ok: true, created: created.length, drafts: created } }];
 } catch (err) {
   const m = errMsg(err);
   await failJob(this.helpers, jobId, stageIdx, 'Visual Factory failed', m);
-  await logNotif(this.helpers, { level: 'error', source: 'visual_factory', title: 'Visual Factory failed: ' + m.slice(0, 120), details: m });
+  await logNotif(this.helpers, { level: 'error', source: 'visual_factory', title: '[' + runSrc + '] Visual Factory failed: ' + m.slice(0, 110), details: m });
   return [{ json: { ok: false, error: m } }];
 }
 `;
@@ -989,11 +1010,21 @@ if (!isLive || successCount > 0) {
       prefer: 'return=minimal'
     });
   }
+  const okPlats = [
+    results.ig_media_id && 'IG Feed',
+    results.ig_story_id && 'IG Story',
+    results.fb_post_id && 'FB Feed',
+    results.fb_story_id && 'FB Story',
+    results.threads_post_id && 'Threads',
+    results.linkedin_post_id && 'LinkedIn',
+    results.tiktok_publish_id && 'TikTok'
+  ].filter(Boolean);
+  const pubDetails = 'Headline: ' + headline + '\\nSucceeded: ' + (okPlats.length ? okPlats.join(', ') : (isLive ? 'None' : 'Dry-run')) + (errSummary ? '\\n\\nFailed:\\n' + errSummary : '') + '\\nCard: ' + finalCardUrl;
   await logNotif(this.helpers, {
     level: Object.keys(platErrors).length ? 'warning' : 'success',
     source: 'omni_publisher',
-    title: 'Published ed. #' + edPad + ' (' + successCount + ' platforms OK' + (Object.keys(platErrors).length ? ', ' + Object.keys(platErrors).length + ' failed' : '') + ')',
-    details: errSummary || ('Headline: ' + headline + '\\nCard: ' + finalCardUrl),
+    title: '[Scheduled] Published ed. #' + edPad + ' (' + okPlats.length + ' OK' + (Object.keys(platErrors).length ? ', ' + Object.keys(platErrors).length + ' failed' : '') + ')',
+    details: pubDetails,
     draftId: d.id
   });
   return [{ json: { ok: true, edition: edPad, successCount, platErrors } }];
@@ -1029,32 +1060,51 @@ const wf03 = makeWf({
 // ============================================================================
 const wf04Code = `
 ${SHARED}
-const [state] = await sbRest(this.helpers, 'system_state?id=eq.1&select=*');
-if (!state) return [{ json: { ok: false } }];
-const patch = {}, issues = [];
+try {
+  const [state] = await sbRest(this.helpers, 'system_state?id=eq.1&select=*');
+  if (!state) throw new Error('system_state row (id=1) not found');
+  const patch = {}, okList = [], issues = [];
 
-if (state.meta_system_user_token) {
-  try { await this.helpers.httpRequest({ method: 'GET', url: 'https://graph.facebook.com/v25.0/me?fields=id', headers: { Authorization: 'Bearer ' + state.meta_system_user_token }, json: true }); }
-  catch (e) { issues.push('Meta: ' + errMsg(e)); }
+  if (state.meta_system_user_token) {
+    try {
+      await this.helpers.httpRequest({ method: 'GET', url: 'https://graph.facebook.com/v25.0/me?fields=id', headers: { Authorization: 'Bearer ' + state.meta_system_user_token }, json: true, timeout: 15000 });
+      okList.push('Meta System User: valid ✓');
+    } catch (e) { issues.push('Meta: ' + errMsg(e)); }
+  }
+  if (state.threads_access_token) {
+    try {
+      const tr = await this.helpers.httpRequest({ method: 'GET', url: 'https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=' + encodeURIComponent(state.threads_access_token), json: true, timeout: 15000 });
+      if (tr?.access_token) { patch.threads_access_token = tr.access_token; okList.push('Threads: refreshed ✓'); }
+      else { issues.push('Threads refresh: no access_token returned'); }
+    } catch (e) { issues.push('Threads refresh: ' + errMsg(e)); }
+  }
+  if (state.tiktok_enabled && state.tiktok_refresh_token && $env.TIKTOK_CLIENT_KEY && $env.TIKTOK_CLIENT_SECRET) {
+    try {
+      const tt = await this.helpers.httpRequest({
+        method: 'POST', url: 'https://open.tiktokapis.com/v2/oauth/token/', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ client_key: $env.TIKTOK_CLIENT_KEY, client_secret: $env.TIKTOK_CLIENT_SECRET, grant_type: 'refresh_token', refresh_token: state.tiktok_refresh_token }).toString(), json: true, timeout: 15000
+      });
+      if (tt?.access_token) { patch.tiktok_access_token = tt.access_token; if (tt.refresh_token) patch.tiktok_refresh_token = tt.refresh_token; okList.push('TikTok: refreshed ✓'); }
+      else { issues.push('TikTok refresh: ' + JSON.stringify(tt).slice(0, 200)); }
+    } catch (e) { issues.push('TikTok refresh: ' + errMsg(e)); }
+  }
+  if (Object.keys(patch).length) await sbRest(this.helpers, 'system_state?id=eq.1', { method: 'PATCH', body: patch });
+
+  const detailLines = [...okList, ...(issues.length ? ['', 'Issues:', ...issues] : [])].join('\\n') || 'No social tokens configured.';
+  await logNotif(this.helpers, {
+    level: issues.length ? 'warning' : 'info',
+    source: 'token_guard',
+    title: issues.length
+      ? '[Scheduled] Token Guard: ' + issues.length + ' issue(s) (' + okList.length + ' OK)'
+      : '[Scheduled] Token Guard OK (' + okList.length + ' verified/refreshed)',
+    details: detailLines
+  });
+  return [{ json: { ok: issues.length === 0, okList, issues } }];
+} catch (err) {
+  const m = errMsg(err);
+  await logNotif(this.helpers, { level: 'error', source: 'token_guard', title: '[Scheduled] Token Guard crashed: ' + m.slice(0, 110), details: m });
+  return [{ json: { ok: false, error: m } }];
 }
-if (state.threads_access_token) {
-  try {
-    const tr = await this.helpers.httpRequest({ method: 'GET', url: 'https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=' + encodeURIComponent(state.threads_access_token), json: true });
-    if (tr?.access_token) patch.threads_access_token = tr.access_token;
-  } catch (e) { issues.push('Threads refresh: ' + errMsg(e)); }
-}
-if (state.tiktok_enabled && state.tiktok_refresh_token && $env.TIKTOK_CLIENT_KEY && $env.TIKTOK_CLIENT_SECRET) {
-  try {
-    const tt = await this.helpers.httpRequest({
-      method: 'POST', url: 'https://open.tiktokapis.com/v2/oauth/token/', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ client_key: $env.TIKTOK_CLIENT_KEY, client_secret: $env.TIKTOK_CLIENT_SECRET, grant_type: 'refresh_token', refresh_token: state.tiktok_refresh_token }).toString(), json: true
-    });
-    if (tt?.access_token) { patch.tiktok_access_token = tt.access_token; if (tt.refresh_token) patch.tiktok_refresh_token = tt.refresh_token; }
-  } catch (e) { issues.push('TikTok refresh: ' + errMsg(e)); }
-}
-if (Object.keys(patch).length) await sbRest(this.helpers, 'system_state?id=eq.1', { method: 'PATCH', body: patch });
-if (issues.length) await logNotif(this.helpers, { level: 'warning', source: 'token_guard', title: 'Social token check reported ' + issues.length + ' issue(s)', details: issues.join('\\n') });
-return [{ json: { ok: true, issues } }];
 `;
 
 const wf04 = makeWf({
@@ -1073,6 +1123,7 @@ const wf05Harvest = `
 ${SHARED}
 const inc = $input.first()?.json || {};
 const jobId = (inc.body || inc).job_id || null;
+const runSrc = inc.headers ? 'Manual' : 'Scheduled';
 try {
   if (inc.headers) assertAuth(inc.headers);
   await setJob(this.helpers, jobId, 0, 'Pulling Insights from Meta & Threads...');
@@ -1081,13 +1132,14 @@ try {
   const metaTok = state.meta_system_user_token || state.ig_access_token;
   const recentPub = await sbRest(this.helpers, 'drafts?approval_status=eq.published&ig_media_id=not.is.null&order=published_at.desc&limit=25&select=id,ig_media_id,published_at');
   let updated = 0, sumReach = 0, sumViews = 0, sumShares = 0, sumSaves = 0;
+  const okList = [], issues = [];
 
   if (metaTok && Array.isArray(recentPub)) {
     for (const p of recentPub) {
       const age = (Date.now() - new Date(p.published_at).getTime()) / 3600000;
       const win = age >= 150 ? '7d' : age >= 60 ? '72h' : '24h';
       try {
-        const ins = await this.helpers.httpRequest({ method: 'GET', url: fbApi + '/' + p.ig_media_id + '/insights?metric=views,reach,shares,saved,likes,comments', headers: { Authorization: 'Bearer ' + metaTok }, json: true });
+        const ins = await this.helpers.httpRequest({ method: 'GET', url: fbApi + '/' + p.ig_media_id + '/insights?metric=views,reach,shares,saved,likes,comments', headers: { Authorization: 'Bearer ' + metaTok }, json: true, timeout: 15000 });
         const m = {}; for (const x of (ins?.data || [])) m[x.name] = Number(x?.values?.[0]?.value || 0);
         const reach = Math.max(m.reach || 0, 1);
         const vir = Number((((5 * (m.shares || 0)) + (3 * (m.saved || 0)) + (2 * (m.comments || 0)) + (m.likes || 0)) / reach * 100).toFixed(2));
@@ -1095,35 +1147,45 @@ try {
         await sbRest(this.helpers, 'metrics', { method: 'POST', body: { draft_id: p.id, platform: 'instagram', snapshot_window: win, views: m.views || 0, reach: m.reach || 0, shares: m.shares || 0, saves: m.saved || 0, comments: m.comments || 0, likes: m.likes || 0, virality_score: vir } });
         await sbRest(this.helpers, 'drafts?id=eq.' + p.id, { method: 'PATCH', body: { virality_score: vir } });
         updated++;
-      } catch (_e) {}
+      } catch (e) { issues.push('IG post ' + p.ig_media_id + ': ' + errMsg(e).slice(0, 120)); }
     }
   }
   if (metaTok && state.ig_user_id) {
     try {
-      const a = await this.helpers.httpRequest({ method: 'GET', url: fbApi + '/' + state.ig_user_id + '?fields=followers_count,media_count', headers: { Authorization: 'Bearer ' + metaTok }, json: true });
+      const a = await this.helpers.httpRequest({ method: 'GET', url: fbApi + '/' + state.ig_user_id + '?fields=followers_count,media_count', headers: { Authorization: 'Bearer ' + metaTok }, json: true, timeout: 15000 });
       await sbRest(this.helpers, 'account_metrics', { method: 'POST', body: { platform: 'instagram', followers: Number(a.followers_count || 0), posts_count: Number(a.media_count || 0), reach_30d: sumReach, views_30d: sumViews, shares_30d: sumShares, saves_30d: sumSaves } });
-    } catch (_e) {}
+      okList.push('Instagram: ' + Number(a.followers_count || 0) + ' followers, ' + updated + ' posts');
+    } catch (e) { issues.push('Instagram account: ' + errMsg(e)); }
   }
   if (state.fb_page_access_token && state.fb_page_id) {
     try {
-      const a = await this.helpers.httpRequest({ method: 'GET', url: fbApi + '/' + state.fb_page_id + '?fields=followers_count,fan_count', headers: { Authorization: 'Bearer ' + state.fb_page_access_token }, json: true });
+      const a = await this.helpers.httpRequest({ method: 'GET', url: fbApi + '/' + state.fb_page_id + '?fields=followers_count,fan_count', headers: { Authorization: 'Bearer ' + state.fb_page_access_token }, json: true, timeout: 15000 });
       await sbRest(this.helpers, 'account_metrics', { method: 'POST', body: { platform: 'facebook', followers: Number(a.followers_count || a.fan_count || 0) } });
-    } catch (_e) {}
+      okList.push('Facebook: ' + Number(a.followers_count || a.fan_count || 0) + ' followers');
+    } catch (e) { issues.push('Facebook account: ' + errMsg(e)); }
   }
   if (state.threads_access_token && state.threads_user_id) {
     try {
-      const ti = await this.helpers.httpRequest({ method: 'GET', url: 'https://graph.threads.net/v1.0/' + state.threads_user_id + '/threads_insights?metric=views,followers_count', headers: { Authorization: 'Bearer ' + state.threads_access_token }, json: true });
+      const ti = await this.helpers.httpRequest({ method: 'GET', url: 'https://graph.threads.net/v1.0/' + state.threads_user_id + '/threads_insights?metric=views,followers_count', headers: { Authorization: 'Bearer ' + state.threads_access_token }, json: true, timeout: 15000 });
       const tm = {}; for (const x of (ti?.data || [])) tm[x.name] = Number(x?.total_value?.value || x?.values?.[0]?.value || 0);
       await sbRest(this.helpers, 'account_metrics', { method: 'POST', body: { platform: 'threads', followers: tm.followers_count || 0, views_30d: tm.views || 0 } });
-    } catch (_e) {}
+      okList.push('Threads: ' + (tm.followers_count || 0) + ' followers, ' + (tm.views || 0) + ' views');
+    } catch (e) { issues.push('Threads account: ' + errMsg(e)); }
   }
-  await finishJob(this.helpers, jobId, 'Metrics synced (' + updated + ' posts updated)');
-  await logNotif(this.helpers, { level: 'success', source: 'metrics_sync', title: 'Account metrics synced (' + updated + ' posts)' });
-  return [{ json: { ok: true, updated } }];
+
+  const det = [...okList, ...(issues.length ? ['', 'Issues:', ...issues] : [])].join('\\n');
+  await finishJob(this.helpers, jobId, 'Metrics synced (' + updated + ' posts' + (issues.length ? ', ' + issues.length + ' warning(s)' : '') + ')');
+  await logNotif(this.helpers, {
+    level: issues.length ? 'warning' : 'success',
+    source: 'metrics_sync',
+    title: '[' + runSrc + '] Metrics sync: ' + updated + ' posts' + (issues.length ? ' (' + issues.length + ' warning(s))' : ' OK'),
+    details: det
+  });
+  return [{ json: { ok: true, updated, okList, issues } }];
 } catch (err) {
   const m = errMsg(err);
   await failJob(this.helpers, jobId, 0, 'Metrics sync failed', m);
-  await logNotif(this.helpers, { level: 'error', source: 'metrics_sync', title: 'Metrics sync failed', details: m });
+  await logNotif(this.helpers, { level: 'error', source: 'metrics_sync', title: '[' + runSrc + '] Metrics sync failed', details: m });
   return [{ json: { ok: false, error: m } }];
 }
 `;
@@ -1132,6 +1194,7 @@ const wf05Reflex = `
 ${SHARED}
 const inc = $input.first()?.json || {};
 const jobId = (inc.body || inc).job_id || null;
+const runSrc = inc.headers ? 'Manual' : 'Scheduled';
 try {
   if (inc.headers) assertAuth(inc.headers);
   await setJob(this.helpers, jobId, 0, 'Loading hits, execution flops & headline edits...');
@@ -1154,12 +1217,17 @@ try {
     method: 'POST', body: { summary: prop.summary || 'Weekly Reflexion proposal', proposed_rules_markdown: prop.proposed_rules_markdown || cur, status: 'pending' }
   });
   await finishJob(this.helpers, jobId, 'Reflexion proposal ready in Intelligence tab!');
-  await logNotif(this.helpers, { level: 'info', source: 'reflexion', title: 'New Sunday Reflexion playbook proposal ready' });
+  await logNotif(this.helpers, {
+    level: 'info',
+    source: 'reflexion',
+    title: '[' + runSrc + '] New Reflexion playbook proposal ready',
+    details: prop.summary || 'Open Intelligence & Access tab to review and accept or discard.'
+  });
   return [{ json: { ok: true, proposal_id: saved.id } }];
 } catch (err) {
   const m = errMsg(err);
   await failJob(this.helpers, jobId, 1, 'Reflexion failed', m);
-  await logNotif(this.helpers, { level: 'error', source: 'reflexion', title: 'Reflexion failed', details: m });
+  await logNotif(this.helpers, { level: 'error', source: 'reflexion', title: '[' + runSrc + '] Reflexion failed', details: m });
   return [{ json: { ok: false, error: m } }];
 }
 `;

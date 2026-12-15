@@ -6,7 +6,7 @@
 /*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
 /*                                                   ███████░░░░███████       */
 /*   Created: 2026/12/13 12:18:07 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
-/*   Updated: 2026/12/13 12:18:21 by Mapache            ▒ ░██  ██░ ▒          */
+/*   Updated: 2026/12/14 23:56:23 by Mapache            ▒ ░██  ██░ ▒          */
 /*                                                         ██████             */
 /*                                                                            */
 /* ************************************************************************** */
@@ -92,4 +92,152 @@
   word-break: break-word;
   max-height: 200px;
   overflow: auto;
+}
+
+/* Floating Live Pipeline Overlay (Camera-Tracking Horizontal Strip) */
+.pipeline-bar {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(680px, calc(100vw - 24px));
+  z-index: 80;
+  pointer-events: none;
+  animation: pipeline-drop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pipeline-drop {
+  from { opacity: 0; transform: translate(-50%, -14px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+.pipeline-box {
+  pointer-events: auto;
+  background: rgba(17, 17, 21, 0.94);
+  backdrop-filter: blur(12px) saturate(120%);
+  -webkit-backdrop-filter: blur(12px) saturate(120%);
+  border: 3px solid var(--ink);
+  box-shadow: 6px 6px 0 var(--cyan), 0 18px 42px rgba(0, 0, 0, 0.72);
+  padding: 12px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+.pipeline-box.failed { box-shadow: 6px 6px 0 var(--danger), 0 18px 42px rgba(0, 0, 0, 0.72); border-color: var(--danger); }
+.pipeline-box.completed { box-shadow: 6px 6px 0 var(--mint), 0 18px 42px rgba(0, 0, 0, 0.72); }
+
+.pipeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.76rem;
+}
+.pipeline-head-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pipeline-step-pill {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--cyan);
+  padding: 1px 6px;
+  font-size: 0.68rem;
+  flex-shrink: 0;
+}
+.pipeline-box.completed .pipeline-step-pill { color: var(--mint); border-color: var(--mint); }
+.pipeline-box.failed .pipeline-step-pill { color: var(--danger); border-color: var(--danger); }
+
+.pipeline-summary {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pipeline-viewport {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  padding: 6px 0;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 26px, #000 calc(100% - 26px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 26px, #000 calc(100% - 26px), transparent 100%);
+}
+
+.pipeline-track {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+  padding: 0 26px;
+  will-change: transform;
+  transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pnode {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border: 2px solid var(--border);
+  background: var(--bg);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.73rem;
+  color: var(--muted);
+  opacity: 0.52;
+  transition: border-color 280ms ease, background-color 280ms ease, color 280ms ease, transform 280ms ease, opacity 280ms ease;
+}
+.pnode.running {
+  opacity: 1;
+  border-color: var(--cyan);
+  background: rgba(0, 229, 255, 0.1);
+  color: var(--cyan);
+  transform: scale(1.03);
+  animation: pulse-cyan 1.4s infinite;
+}
+.pnode.done {
+  opacity: 0.9;
+  border-color: var(--mint);
+  background: rgba(0, 255, 140, 0.12);
+  color: var(--mint);
+}
+.pnode.failed {
+  opacity: 1;
+  border-color: var(--danger);
+  background: rgba(255, 0, 76, 0.16);
+  color: var(--danger);
+  transform: scale(1.03);
+}
+
+.pnode-arrow {
+  flex: 0 0 auto;
+  color: var(--border);
+  font-family: 'IBM Plex Mono', monospace;
+  font-weight: 700;
+  transition: color 280ms ease;
+}
+.pnode-arrow.done { color: var(--mint); }
+
+.pipeline-progress-rail {
+  width: 100%;
+  height: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.pipeline-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--cyan);
+  transition: width 460ms cubic-bezier(0.22, 1, 0.36, 1), background-color 280ms ease;
+}
+.pipeline-box.completed .pipeline-progress-fill { background: var(--mint); }
+.pipeline-box.failed .pipeline-progress-fill { background: var(--danger); }
+
+@keyframes pulse-cyan {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(0, 229, 255, 0.55); }
+  50% { box-shadow: 0 0 0 5px rgba(0, 229, 255, 0); }
 }

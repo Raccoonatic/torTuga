@@ -6,7 +6,7 @@
 /*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
 /*                                                   ███████░░░░███████       */
 /*   Created: 2026/12/12 18:18:12 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
-/*   Updated: 2026/12/13 15:53:51 by Mapache            ▒ ░██  ██░ ▒          */
+/*   Updated: 2026/12/15 00:11:22 by Mapache            ▒ ░██  ██░ ▒          */
 /*                                                         ██████             */
 /*                                                                            */
 /* ************************************************************************** */
@@ -35,8 +35,11 @@ let proposals = [];
 let activePlaybook = null;
 let adminUsers = [];
 let selectedPreviewId = null;
+const MIN_NODE_STEP_MS = 650;
 let activeJobId = null;
 let jobPollTimer = null;
+let pipelinePlayer = null;
+const dismissedJobIds = new Set();
 
 const $ = (id) => document.getElementById(id);
 
@@ -161,82 +164,256 @@ function computeNextSlot(existingQueued, publishSoon = false) {
 }
 
 // =========================================================================
-// LIVE PRODUCTION PIPELINE TRACKER (REAL-TIME N8N STAGES)
+// LIVE PRODUCTION PIPELINE OVERLAY (CAMERA FOLLOW + MIN STEP DELAY)
 // =========================================================================
-function renderPipelineJob(job) {
+function getTargetStep(job) {
+  const stages = Array.isArray(job?.stages) ? job.stages : [];
+  if (!stages.length) return 0;
+  if (job.status === 'completed') return stages.length;
+  if (job.status === 'failed') {
+    const failIdx = stages.findIndex(s => s.status === 'failed');
+    if (failIdx >= 0) return failIdx;
+    return Math.min(Math.max(Number(job.current_stage || 0), 0), stages.length - 1);
+  }
+  const runIdx = stages.findIndex(s => s.status === 'running');
+  if (runIdx >= 0) return runIdx;
+  return Math.min(Math.max(Number(job.current_stage || 0), 0), stages.length - 1);
+}
+
+function centerPipelineNode(activeIdx) {
+  const viewport = $('pipelineViewport');
+  const track = $('pipelineTrack');
+  if (!viewport || !track) return;
+  const nodes = track.querySelectorAll('.pnode');
+  if (!nodes.length) return;
+
+  const idx = Math.min(Math.max(activeIdx, 0), nodes.length - 1);
+  const target = nodes[idx];
+  const vpWidth = viewport.clientWidth;
+  const trackWidth = track.scrollWidth;
+
+  if (trackWidth <= vpWidth) {
+    track.style.transform = 'translateX(0px)';
+    return;
+  }
+
+  const nodeCenter = target.offsetLeft + target.offsetWidth / 2;
+  const maxShift = Math.max(0, trackWidth - vpWidth);
+  const shift = Math.min(Math.max(0, nodeCenter - vpWidth / 2), maxShift);
+  track.style.transform = `translateX(${-Math.round(shift)}px)`;
+}
+
+function dismissPipelineOverlay() {
+  if (jobPollTimer) { clearInterval(jobPollTimer); jobPollTimer = null; }
+  if (pipelinePlayer?.stepTimer) clearTimeout(pipelinePlayer.stepTimer);
+  if (activeJobId) dismissedJobIds.add(activeJobId);
+  activeJobId = null;
+  pipelinePlayer = null;
+  $('pipelineBar').classList.add('hidden');
+}
+
+function renderPipelineOverlay(job, step, isFinal = false) {
   const bar = $('pipelineBar');
   if (!job) {
     bar.classList.add('hidden');
     return;
   }
   bar.classList.remove('hidden');
-  const stages = Array.isArray(job.stages) ? job.stages : [];
-  const n8nUrl = cfg.n8nUiUrl || 'http://localhost:5678';
-  const statusIcon = job.status === 'completed' ? '✅' : job.status === 'failed' ? '❌' : '⏳';
 
-  bar.innerHTML = `
-    <div class="pipeline-box ${esc(job.status)}">
-      <div class="pipeline-head">
-        <div>
-          <strong>${statusIcon} PIPELINE: ${esc(job.job_type.toUpperCase())}</strong>
-          <span style="color:var(--muted); margin-left:8px;">${esc(job.summary || job.status)}</span>
+  const stages = Array.isArray(job.stages) ? job.stages : [];
+  const visualStatus = isFinal ? job.status : 'running';
+
+  // Build skeleton once per job so CSS transform & node transitions glide smoothly without flicker
+  if (!pipelinePlayer?.domBuilt || pipelinePlayer.stageCount !== stages.length) {
+    bar.innerHTML = `
+      <div id="pipelineBox" class="pipeline-box running">
+        <div class="pipeline-head">
+          <div class="pipeline-head-meta">
+            <strong id="pipelineTitle"></strong>
+            <span id="pipelineStepPill" class="pipeline-step-pill"></span>
+          </div>
+          <button type="button" id="dismissJobBtn" class="btn btn-sm" title="Hide pipeline overlay">✕</button>
         </div>
-        <div style="display:flex; gap:8px; align-items:center;">
-          <a href="${esc(n8nUrl)}/home/executions" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Open n8n Executions ↗</a>
-          ${job.status !== 'running' ? `<button type="button" id="dismissJobBtn" class="btn btn-sm">Dismiss</button>` : ''}
+        <div id="pipelineSummary" class="pipeline-summary"></div>
+        <div id="pipelineViewport" class="pipeline-viewport">
+          <div id="pipelineTrack" class="pipeline-track">
+            ${stages.map((s, idx) => `
+              ${idx > 0 ? `<span class="pnode-arrow" data-arrow="${idx}">→</span>` : ''}
+              <span class="pnode pending" data-stage="${idx}" title="${esc(s.label)}">
+                <span class="pnode-ic">○</span> ${esc(s.label)}
+              </span>
+            `).join('')}
+          </div>
         </div>
+        <div class="pipeline-progress-rail">
+          <div id="pipelineProgressFill" class="pipeline-progress-fill"></div>
+        </div>
+        <div id="pipelineErrorWrap" class="hidden"></div>
       </div>
-      <div class="pipeline-nodes">
-        ${stages.map((s, idx) => `
-          ${idx > 0 ? '<span class="pnode-arrow">→</span>' : ''}
-          <span class="pnode ${esc(s.status || 'pending')}" title="${esc(s.detail || '')}">
-            ${s.status === 'done' ? '✓' : s.status === 'failed' ? '✕' : s.status === 'running' ? '●' : '○'} ${esc(s.label)}
-          </span>
-        `).join('')}
-      </div>
-      ${job.error_message ? `
+    `;
+    $('dismissJobBtn')?.addEventListener('click', dismissPipelineOverlay);
+    if (pipelinePlayer) {
+      pipelinePlayer.domBuilt = true;
+      pipelinePlayer.stageCount = stages.length;
+    }
+  }
+
+  const box = $('pipelineBox');
+  box.className = `pipeline-box ${visualStatus}`;
+
+  const statusIcon = visualStatus === 'completed' ? '✅' : visualStatus === 'failed' ? '❌' : '⏳';
+  $('pipelineTitle').textContent = `${statusIcon} ${String(job.job_type || 'JOB').toUpperCase()}`;
+
+  const total = Math.max(stages.length, 1);
+  const shownNum = visualStatus === 'completed' ? total : Math.min(step + 1, total);
+  $('pipelineStepPill').textContent = `${shownNum} / ${total}`;
+
+  const activeStage = stages[Math.min(step, Math.max(stages.length - 1, 0))];
+  const summaryText = visualStatus === 'completed'
+    ? (job.summary || 'Pipeline completed')
+    : visualStatus === 'failed'
+      ? (job.error_message || 'Pipeline failed')
+      : (activeStage?.detail || activeStage?.label || job.summary || 'Running...');
+  $('pipelineSummary').textContent = summaryText;
+
+  const dismissBtn = $('dismissJobBtn');
+  if (dismissBtn) dismissBtn.textContent = isFinal ? 'Dismiss' : '✕';
+
+  const track = $('pipelineTrack');
+  if (track) {
+    track.querySelectorAll('.pnode').forEach((nodeEl, i) => {
+      let st = 'pending';
+      if (visualStatus === 'completed') st = 'done';
+      else if (visualStatus === 'failed') st = i < step ? 'done' : i === step ? 'failed' : 'pending';
+      else st = i < step ? 'done' : i === step ? 'running' : 'pending';
+
+      nodeEl.className = `pnode ${st}`;
+      const ic = nodeEl.querySelector('.pnode-ic');
+      if (ic) ic.textContent = st === 'done' ? '✓' : st === 'failed' ? '✕' : st === 'running' ? '●' : '○';
+    });
+
+    track.querySelectorAll('.pnode-arrow').forEach((arrEl) => {
+      const idx = Number(arrEl.dataset.arrow || 0);
+      arrEl.classList.toggle('done', visualStatus === 'completed' || idx <= step);
+    });
+  }
+
+  const pct = visualStatus === 'completed'
+    ? 100
+    : Math.min(96, Math.round(((step + 0.5) / total) * 100));
+  const fill = $('pipelineProgressFill');
+  if (fill) fill.style.width = `${pct}%`;
+
+  const errWrap = $('pipelineErrorWrap');
+  if (errWrap) {
+    if (visualStatus === 'failed' && job.error_message) {
+      errWrap.classList.remove('hidden');
+      errWrap.innerHTML = `
         <details style="font-family:'IBM Plex Mono',monospace; font-size:0.74rem; color:var(--danger);">
           <summary style="cursor:pointer;">Error: ${esc(job.error_message)} ▾</summary>
           <pre class="notif-details">${esc(job.error_details || job.error_message)}</pre>
         </details>
-      ` : ''}
-    </div>
-  `;
+      `;
+    } else {
+      errWrap.classList.add('hidden');
+      errWrap.innerHTML = '';
+    }
+  }
 
-  $('dismissJobBtn')?.addEventListener('click', () => {
-    activeJobId = null;
-    bar.classList.add('hidden');
-  });
+  const focusIdx = visualStatus === 'completed' ? Math.max(stages.length - 1, 0) : step;
+  requestAnimationFrame(() => centerPipelineNode(focusIdx));
 }
 
-function startJobPolling(jobId, initialJob = null) {
+function syncPipelineVisuals() {
+  if (!pipelinePlayer || !pipelinePlayer.latestJob) return;
+  const job = pipelinePlayer.latestJob;
+  const target = getTargetStep(job);
+  const atTarget = pipelinePlayer.displayedStep === target;
+  const isTerminal = job.status === 'completed' || job.status === 'failed';
+
+  renderPipelineOverlay(job, pipelinePlayer.displayedStep, atTarget && isTerminal);
+
+  if (!atTarget) {
+    if (!pipelinePlayer.stepTimer) {
+      const wait = Math.max(0, MIN_NODE_STEP_MS - (Date.now() - pipelinePlayer.lastStepAt));
+      pipelinePlayer.stepTimer = setTimeout(() => {
+        if (!pipelinePlayer) return;
+        pipelinePlayer.stepTimer = null;
+        const curTarget = getTargetStep(pipelinePlayer.latestJob);
+        if (pipelinePlayer.displayedStep < curTarget) {
+          pipelinePlayer.displayedStep += 1;
+        } else if (pipelinePlayer.displayedStep > curTarget) {
+          pipelinePlayer.displayedStep = curTarget;
+        }
+        pipelinePlayer.lastStepAt = Date.now();
+        syncPipelineVisuals();
+      }, wait);
+    }
+    return;
+  }
+
+  if (isTerminal && !pipelinePlayer.finalized) {
+    pipelinePlayer.finalized = true;
+    if (job.status === 'completed') {
+      showToast(`✅ ${job.summary || job.job_type + ' completed!'}`, false);
+    } else {
+      showToast(`❌ ${job.error_message || job.job_type + ' failed'}`, true, job.error_details || job.error_message);
+    }
+    loadAllData();
+  }
+}
+
+function startJobPolling(jobId, initialJob = null, snapToCurrent = false) {
+  if (jobPollTimer) { clearInterval(jobPollTimer); jobPollTimer = null; }
+  if (pipelinePlayer?.stepTimer) clearTimeout(pipelinePlayer.stepTimer);
+
   activeJobId = jobId;
-  if (initialJob) renderPipelineJob(initialJob);
-  if (jobPollTimer) clearInterval(jobPollTimer);
-  if (!jobId) return;
+  if (!jobId) {
+    pipelinePlayer = null;
+    $('pipelineBar').classList.add('hidden');
+    return;
+  }
+
+  dismissedJobIds.delete(jobId);
+  pipelinePlayer = {
+    jobId,
+    latestJob: initialJob,
+    displayedStep: (snapToCurrent && initialJob) ? getTargetStep(initialJob) : 0,
+    lastStepAt: Date.now(),
+    stepTimer: null,
+    domBuilt: false,
+    stageCount: 0,
+    finalized: false
+  };
+
+  if (initialJob) syncPipelineVisuals();
 
   jobPollTimer = setInterval(async () => {
-    if (!activeJobId) return clearInterval(jobPollTimer);
+    if (!activeJobId || !pipelinePlayer) return clearInterval(jobPollTimer);
     const { data, error } = await supabase
       .from('pipeline_jobs')
       .select('*')
       .eq('id', activeJobId)
       .single();
-    if (error || !data) return;
-    renderPipelineJob(data);
+    if (error || !data || !pipelinePlayer) return;
 
+    pipelinePlayer.latestJob = data;
     if (data.status === 'completed' || data.status === 'failed') {
       clearInterval(jobPollTimer);
       jobPollTimer = null;
-      if (data.status === 'completed') {
-        showToast(`✅ ${data.summary || data.job_type + ' completed!'}`, false);
-      } else {
-        showToast(`❌ ${data.error_message || data.job_type + ' failed'}`, true, data.error_details || data.error_message);
-      }
-      await loadAllData();
     }
+    syncPipelineVisuals();
   }, 1500);
 }
+
+window.addEventListener('resize', () => {
+  if (!pipelinePlayer?.latestJob) return;
+  const stages = pipelinePlayer.latestJob.stages || [];
+  const focusIdx = pipelinePlayer.finalized && pipelinePlayer.latestJob.status === 'completed'
+    ? Math.max(stages.length - 1, 0)
+    : pipelinePlayer.displayedStep;
+  centerPipelineNode(focusIdx);
+});
 
 // =========================================================================
 // DATA LOADING
@@ -270,8 +447,8 @@ async function loadAllData() {
     telemetry = teleRes;
 
     const runningJob = (jobsRes.data || [])[0];
-    if (runningJob && !activeJobId) {
-      startJobPolling(runningJob.id, runningJob);
+    if (runningJob && !activeJobId && !dismissedJobIds.has(runningJob.id)) {
+      startJobPolling(runningJob.id, runningJob, true);
     }
 
     renderTopbar();
@@ -292,8 +469,6 @@ function renderTopbar() {
   btn.classList.toggle('paused', paused);
   btn.classList.toggle('active', !paused);
   btn.textContent = paused ? '🛑 PAUSED (KILL-SWITCH)' : '● SYSTEM ACTIVE';
-
-  $('openN8nLink').href = cfg.n8nUiUrl || 'http://localhost:5678';
 
   const pending = allDrafts.filter(d => d.approval_status === 'pending' && d.queue_status !== 'queued');
   const backlog = allDrafts.filter(

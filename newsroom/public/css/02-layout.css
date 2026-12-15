@@ -6,7 +6,7 @@
 /*   By: Mapache <luis.torcate@huellatina.org>       █░  ░░░ ░░ ░░░  ░█       */
 /*                                                   ███████░░░░███████       */
 /*   Created: 2026/12/13 12:15:56 by Mapache        ░▒▒██ ▓  ██  ▓ ██▒▒░      */
-/*   Updated: 2026/12/13 12:16:06 by Mapache            ▒ ░██  ██░ ▒          */
+/*   Updated: 2026/12/14 23:55:53 by Mapache            ▒ ░██  ██░ ▒          */
 /*                                                         ██████             */
 /*                                                                            */
 /* ************************************************************************** */
@@ -39,50 +39,6 @@
   text-transform: uppercase;
 }
 .topbar-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-
-/* Live Production Pipeline Tracker Bar */
-.pipeline-bar { max-width: 1380px; margin: 14px auto 0; padding: 0 18px; }
-.pipeline-box {
-  background: var(--surface);
-  border: 3px solid var(--ink);
-  box-shadow: 5px 5px 0 var(--cyan);
-  padding: 12px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.pipeline-box.failed { box-shadow: 5px 5px 0 var(--danger); border-color: var(--danger); }
-.pipeline-box.completed { box-shadow: 5px 5px 0 var(--mint); }
-.pipeline-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.78rem;
-}
-.pipeline-nodes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.pnode {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border: 2px solid var(--border);
-  background: var(--bg);
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.72rem;
-  color: var(--muted);
-}
-.pnode.running { border-color: var(--cyan); color: var(--cyan); animation: pulse-cyan 1.4s infinite; }
-.pnode.done { border-color: var(--mint); background: rgba(0, 255, 140, 0.12); color: var(--mint); }
-.pnode.failed { border-color: var(--danger); background: rgba(255, 0, 76, 0.14); color: var(--danger); }
-.pnode-arrow { color: var(--border); font-family: 'IBM Plex Mono', monospace; font-weight: 700; }
-
-@keyframes pulse-cyan {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(0, 229, 255, 0.55); }
-  50% { box-shadow: 0 0 0 5px rgba(0, 229, 255, 0); }
-}
 
 /* Tabs & Main Workspace */
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 18px 0; max-width: 1380px; margin: 0 auto; }
